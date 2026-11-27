@@ -1,0 +1,93 @@
+<body>
+
+<div class="titlebar glass" data-spec="§2 tabs">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="tabs" id="tabs"></div>
+  <div class="plus"><button class="tbtn" id="plusBtn" title="New tab · layouts">＋ ▾</button><div class="menu" id="plusMenu" data-spec="§10 ＋ ▾ menu"></div></div>
+  <button class="tbtn" id="palBtn" title="Command palette (⌘⇧P · demo ⌥P)">⌕ palette</button>
+</div>
+
+<div class="main">
+  <div class="workspace" id="workspace"></div>
+  <nav class="rail glass" id="rail" data-spec="§2 rail">
+    <button data-w="term" title="Terminal pane"><b>›_</b><small>term</small></button>
+    <button data-w="cpu" title="CPU widget"><b>◔</b><small>cpu</small></button>
+    <button data-w="mem" title="Memory widget"><b>▤</b><small>mem</small></button>
+    <button data-w="net" title="Network widget"><b>⇅</b><small>net</small></button>
+    <button data-w="procs" title="Processes widget"><b>≡</b><small>procs</small></button>
+    <button data-w="git" title="Git widget"><b>⎇</b><small>git</small></button>
+    <button data-w="clock" title="Clock widget"><b>◷</b><small>clock</small></button>
+    <div class="rsep"></div><div class="rlabel">plugins</div>
+    <div id="pluginRail" style="display:contents"></div>
+    <button data-w="manager" title="Plugin manager"><b>⬡</b><small>manage</small></button>
+    <span class="sp"></span>
+    <button id="layoutsBtn" title="Layouts drawer (demo ⌥L)"><b>⊞</b><small>layouts</small></button>
+    <button id="themeBtn" title="Theme drawer (⌘, · demo ⌥,)"><b>◐</b><small>theme</small></button>
+    <div class="rsep"></div>
+    <button id="specBtn" title="Label the UI with FEATURES.md sections (demo ⌥S)"><b>§</b><small>spec</small></button>
+    <button id="keysBtn" title="Keybindings"><b>?</b><small>keys</small></button>
+  </nav>
+</div>
+
+<div class="statusbar glass" data-spec="status bar">
+  <span id="sbPane"></span>
+  <span class="sp"></span>
+  <span class="keys-demo">demo: ⌥ stands in for ⌘ where the browser steals it — ⌥T ⌥W ⌥N ⌥M ⌥P ⌥, ⌥1–9 · ⌥L layouts · ⌥S spec labels</span>
+</div>
+
+<div class="backdrop" id="backdrop"></div>
+<div class="toast" id="toast"></div>
+<div class="tip" id="tip"></div>
+<div class="menu" id="paneMenu" data-spec="§14.5 ⋯ overflow"></div>
+
+<!--THEME_DRAWER-->
+
+<aside class="drawer glass ldrawer" id="ldrawer" data-spec="§10 layouts drawer">
+  <div class="dhead"><b>Layouts</b><button id="lclose" title="Close (Esc)">✕</button></div>
+  <div class="cards" id="cards"></div>
+  <div class="lacts" id="lacts"></div>
+  <div class="savebox" id="savebox"><input id="saveName" placeholder="name, e.g. review" spellcheck="false"><button class="v-btn" id="saveOk">save</button><button class="v-btn" id="saveCancel">✕</button></div>
+  <pre class="toml" id="ltoml"></pre>
+  <div class="lstart">on launch open <select id="startup"></select></div>
+  <div class="res">Cost: one shell per terminal pane (a few MB each, plus whatever <i>run</i> starts). Widget and plugin panes start only while their tab is visible.</div>
+</aside>
+
+<div class="pal-wrap" id="palWrap"><div class="pal" data-spec="§9 palette">
+  <div class="stage" id="palStage" hidden></div>
+  <input id="palQ" placeholder="type a command…" spellcheck="false" autocomplete="off">
+  <div class="items" id="palItems"></div>
+  <div class="foot"><span>↑↓ move</span><span>↩ run</span><span id="palBack">esc close</span><span>ranked fuzzy: “ldel” → Layout: delete…</span></div>
+</div></div>
+
+<div class="gs-wrap" id="gsWrap"><div class="gs" data-spec="§4 · §14.3 search all panes">
+  <div class="gs-top"><span class="dim">⌕ all terminal panes</span><input id="gq" placeholder="search every terminal pane in every tab…" spellcheck="false" autocomplete="off">
+    <button class="tog" id="gCase" title="Match case">Aa</button><button class="tog" id="gRegex" title="Regex">.*</button><span class="count" id="gcount"></span></div>
+  <div class="gs-res" id="gres"></div>
+  <div class="gs-foot"><span>↑↓ move</span><span>↩ go to pane + match</span><span>titles, cwds and commands count too</span><span>plugin/widget panes not searched (§14.3)</span><span>esc close</span></div>
+</div></div>
+
+<div class="overlay" id="keys"><div class="card" data-spec="§12 keybindings">
+  <h3>Keybindings — app key · <span class="keys-demo">key in this browser demo</span></h3>
+  <table>
+    <tr><td>⌘⇧P</td><td class="dk">⌥P</td><td>Command palette</td></tr>
+    <tr><td>⌘T · ⌘W · ⌘N</td><td class="dk">⌥T · ⌥W · ⌥N</td><td>New tab · close pane · new terminal pane</td></tr>
+    <tr><td>⌘[ / ⌘] · ⌘1…9</td><td class="dk">⌘[ ⌘] · ⌥1…9</td><td>Previous / next tab · tab N</td></tr>
+    <tr><td>⌘D / ⌘⇧D</td><td class="dk">same</td><td>Split right / down</td></tr>
+    <tr><td>⌃⇧←→↑↓ · ⌃⇧1…9</td><td class="dk">same</td><td>Focus pane in direction · pane N</td></tr>
+    <tr><td>⌘⇧↩ · ⌘M</td><td class="dk">⌘⇧↩ · ⌥M</td><td>Magnify / restore</td></tr>
+    <tr><td>⌘,</td><td class="dk">⌥,</td><td>Theme drawer</td></tr>
+    <tr><td>(❓ undecided)</td><td class="dk">⌥L</td><td>Layouts drawer</td></tr>
+    <tr><td>⌘⌥1…</td><td class="dk">⌘⌥1…</td><td>Open layout (per-layout key)</td></tr>
+    <tr><td>⌘F · ⌘G / ⇧⌘G</td><td class="dk">same</td><td>Search this pane (any pane type) · next / prev</td></tr>
+    <tr><td>⌥C ⌥R ⌥L</td><td class="dk">same</td><td>(in terminal search) case · regex · only matching</td></tr>
+    <tr><td>⌘⇧F · ⌥⌘F</td><td class="dk">same</td><td>Search all terminal panes · filter lines in block</td></tr>
+    <tr><td>⌘. · ⇧⌘.</td><td class="dk">same</td><td>Fold current block · auto-fold on/off</td></tr>
+    <tr><td>⌘↑ / ⌘↓ · ⌘K</td><td class="dk">same</td><td>Select prev / next block · clear blocks</td></tr>
+    <tr><td>Esc</td><td class="dk">same</td><td>Close the topmost layer only (§14.1); goes to vim/top while they run</td></tr>
+    <tr><td>⌥⌫ ⌘⌫ ⌥←→ ⌘←→ ⇧↩</td><td class="dk">same</td><td>Editor: word / line delete & motion · newline</td></tr>
+    <tr><td>→ / Tab · ↑↓ · Ctrl+C</td><td class="dk">same</td><td>Accept ghost · history · clear / interrupt</td></tr>
+  </table>
+  <div class="c-dim">Try: <span class="c-acc2">cargo build</span> → click <span class="c-acc">src/term.rs:42:9</span> (vim, Esc stays in vim, <span class="c-acc2">:q</span> quits) · <span class="c-acc2">top</span> · <span class="c-acc2">help</span></div>
+</div></div>
+
+<!--PLUGIN_SOURCES-->

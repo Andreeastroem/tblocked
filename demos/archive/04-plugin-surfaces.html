@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked — demo 04: plugin surfaces</title>
+<style>
+  :root {
+    --win-bg: radial-gradient(at 12% 18%, #1e2a4a 0, transparent 55%), radial-gradient(at 88% 22%, #3b1f4a 0, transparent 50%),
+              radial-gradient(at 72% 96%, #1e2a4a 0, transparent 55%), #0b0d14;
+    --pane-bg: rgba(20,24,36,.6); --alt-bg: rgba(20,24,36,.97); --hover: rgba(255,255,255,.06); --head-bg: rgba(255,255,255,.03);
+    --fg: #d7dae0; --fg-dim: #7f8696; --ghost: rgba(215,218,224,.45); --border: rgba(255,255,255,.1);
+    --accent: #7aa2f7; --accent-2: #bb9af7; --ok: #9ece6a; --err: #f7768e; --warn: #e0af68; --sel: rgba(122,162,247,.16);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--fg); background: var(--win-bg); background-attachment: fixed; min-height: 100vh;
+    font: 13px/1.55 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  .page { max-width: 1180px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 0; color: var(--accent); }
+  .lead { color: var(--fg-dim); max-width: 760px; margin: 0 0 28px; }
+  .lead b { color: var(--fg); font-weight: 500; }
+  section { margin: 0 0 40px; padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: rgba(10,12,20,.35); }
+  .shead { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  .num { color: var(--fg-dim); }
+  .what { max-width: 860px; margin: 0 0 14px; }
+  .what code { color: var(--accent-2); }
+  .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); margin-bottom: 6px; }
+  .label b { color: var(--accent-2); font-weight: 500; }
+  .foot { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; font-size: 12px; }
+  .pill { padding: 3px 10px; border-radius: 12px; border: 1px solid var(--border); }
+  .pill.cost-none { color: var(--ok); } .pill.cost-low { color: var(--ok); } .pill.cost-mid { color: var(--warn); } .pill.cost-high { color: var(--err); }
+  .pill.rec { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .pill.rec.no { color: var(--fg-dim); border-color: var(--border); }
+
+  /* --- mini terminal mockup --- */
+  .mini { border: 1px solid var(--border); border-radius: 10px; background: var(--pane-bg); overflow: hidden;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); position: relative; }
+  .mhead { display: flex; gap: 8px; align-items: center; height: 26px; padding: 0 8px; font-size: 11px; color: var(--fg-dim);
+    background: var(--head-bg); border-bottom: 1px solid var(--border); }
+  .mhead .n { background: var(--accent); color: #111; border-radius: 4px; padding: 0 5px; font-size: 10px; }
+  .mbody { padding: 8px 10px; min-height: 120px; }
+  .blk { margin-bottom: 8px; }
+  .bm { font-size: 11px; color: var(--fg-dim); display: flex; gap: 10px; align-items: center; }
+  .bc::before { content: "❯ "; color: var(--accent); }
+  .blk.err .bc::before { color: var(--err); }
+  .blk.err { box-shadow: inset 2px 0 0 var(--err); padding-left: 8px; }
+  .bo { white-space: pre-wrap; }
+  .ed { border-top: 1px solid var(--border); padding: 7px 10px 9px; background: rgba(255,255,255,.035); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; margin-bottom: 4px; }
+  .chip { padding: 0 7px; border-radius: 10px; background: var(--hover); color: var(--fg-dim); }
+  .chip.cwd { color: var(--accent); } .chip.git { color: var(--accent-2); }
+  .chip.plug { color: var(--fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-2) 45%, transparent); }
+  .chip.plug.warnc { color: var(--warn); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
+  .in .p { color: var(--accent); } .in .g { color: var(--ghost); }
+  .caret { display: inline-block; width: 1px; height: 14px; background: var(--accent); vertical-align: -2px; }
+  .dim { color: var(--fg-dim); } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); } .acc { color: var(--accent); } .acc2 { color: var(--accent-2); }
+  .new { position: relative; }
+  .new::after { content: "plugin"; position: absolute; top: -7px; right: -6px; font-size: 8px; padding: 0 4px; border-radius: 6px;
+    background: var(--accent-2); color: #111; letter-spacing: .04em; }
+  .hl { outline: 1px dashed color-mix(in srgb, var(--accent-2) 70%, transparent); outline-offset: 3px; border-radius: 4px; }
+
+  /* palette */
+  .pal { margin: 18px auto 18px; width: 92%; border: 1px solid var(--border); border-radius: 10px; background: var(--alt-bg);
+    box-shadow: 0 16px 40px rgba(0,0,0,.4); overflow: hidden; }
+  .pal .q { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .pal .grp { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); padding: 6px 12px 2px; }
+  .pal .it { display: flex; justify-content: space-between; padding: 3px 12px; }
+  .pal .it.on { background: var(--sel); }
+  .pal .it .k { color: var(--fg-dim); font-size: 11px; }
+  .pal .src { font-size: 10px; color: var(--accent-2); margin-left: 8px; }
+
+  /* prompt replacement */
+  .seg { display: inline-block; padding: 0 8px; color: #111; font-weight: 600; }
+  .seg.a { background: var(--accent); } .seg.b { background: var(--accent-2); } .seg.c { background: var(--ok); }
+
+  /* status bar */
+  .sb { display: flex; gap: 14px; padding: 4px 10px; font-size: 11px; color: var(--fg-dim); border-top: 1px solid var(--border); background: rgba(10,12,20,.4); }
+  .sb .sp { flex: 1; }
+
+  .deco-link { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 60%, transparent); text-underline-offset: 3px; color: var(--accent); cursor: pointer; }
+  .badge { font-size: 10px; padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, currentColor 15%, transparent); }
+
+  table.sum { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .sum th { text-align: left; color: var(--fg-dim); font-weight: 400; border-bottom: 1px solid var(--border); padding: 6px 8px; }
+  .sum td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .note { margin-top: 12px; color: var(--fg-dim); max-width: 860px; }
+  .note b { color: var(--fg); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Where else could plugins hook in?</h1>
+  <p class="lead">
+    Demo 03 has two kinds of plugin: <b>widgets</b> (a pane) and <b>block actions</b> (a button on a block).
+    Below are five more places a plugin could add things. Each one shows the terminal <b>without</b> and <b>with</b> the plugin,
+    what it would cost in RAM/CPU, and my recommendation for v1. Anything a plugin adds is marked with a small <span class="acc2">plugin</span> tag.
+  </p>
+
+  <!-- ============================== 1 palette -->
+  <section>
+    <div class="shead"><span class="num">1</span><h2>Command palette entries</h2></div>
+    <p class="what">
+      A searchable action list (⌘⇧P, like VS Code). Plugins list commands in <code>plugin.toml</code>, for example
+      “Docker: restart container…”. The plugin process only starts when you pick one. If a command needs an argument, the palette asks for it
+      (the list of containers comes from the plugin).
+    </p>
+    <div class="compare">
+      <div><div class="label">Without plugins</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="pal">
+            <div class="q">❯ <span>rest</span><span class="caret"></span></div>
+            <div class="grp">tblocked</div>
+            <div class="it on"><span>Restore magnified pane</span><span class="k">⌘⇧↩</span></div>
+            <div class="it"><span>Reset theme to preset</span><span class="k"></span></div>
+          </div>
+        </div>
+      </div>
+      <div><div class="label">With plugins: <b>docker</b>, <b>gh-prs</b></div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="pal">
+            <div class="q">❯ <span>rest</span><span class="caret"></span></div>
+            <div class="grp">tblocked</div>
+            <div class="it"><span>Restore magnified pane</span><span class="k">⌘⇧↩</span></div>
+            <div class="grp">docker</div>
+            <div class="it on"><span class="new">Docker: restart container…</span><span class="k">web · api · postgres · redis</span></div>
+            <div class="it"><span class="new">Docker: restart all stopped</span><span class="k"></span></div>
+            <div class="grp">gh-prs</div>
+            <div class="it"><span class="new">PRs: request re-review</span><span class="k"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="pill cost-none">cost: none until used (listed statically in the manifest)</span><span class="pill rec">recommend: yes, v1</span></div>
+  </section>
+
+  <!-- ============================== 2 chips -->
+  <section>
+    <div class="shead"><span class="num">2</span><h2>Context chips above the input</h2></div>
+    <p class="what">
+      The row above the input shows <code>cwd</code> and <code>git</code> today. Plugins could add their own small chips. Typical ones show which
+      kubernetes cluster you're pointed at, the active Python venv / Node version, your AWS profile, or a warning when it matters
+      (e.g. an orange warning chip when the kube context is <i>prod</i>). Clicking a chip could open a picker.
+    </p>
+    <div class="compare">
+      <div><div class="label">Without plugins (built-in only)</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/api</div>
+          <div class="mbody"><div class="blk"><div class="bm"><span class="ok">✓ 0</span><span>142ms</span></div><div class="bc">kubectl get pods</div>
+            <div class="bo dim">NAME              READY   STATUS
+api-7d9f8-x2kq    1/1     Running</div></div></div>
+          <div class="ed"><div class="chips"><span class="chip cwd">~/code/api</span><span class="chip git">⎇ main</span></div>
+            <div class="in"><span class="p">❯</span> <span class="caret"></span></div></div>
+        </div>
+      </div>
+      <div><div class="label">With plugins: <b>kube</b>, <b>venv</b>, <b>aws</b></div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/api</div>
+          <div class="mbody"><div class="blk"><div class="bm"><span class="ok">✓ 0</span><span>142ms</span></div><div class="bc">kubectl get pods</div>
+            <div class="bo dim">NAME              READY   STATUS
+api-7d9f8-x2kq    1/1     Running</div></div></div>
+          <div class="ed"><div class="chips hl"><span class="chip cwd">~/code/api</span><span class="chip git">⎇ main</span>
+            <span class="chip plug warnc new">⎈ prod-eu</span><span class="chip plug new">🐍 .venv 3.12</span><span class="chip plug new">☁ aws: dev</span></div>
+            <div class="in"><span class="p">❯</span> <span class="caret"></span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="pill cost-low">cost: low if the chip is a short command run on <i>cd</i> / prompt with caching (e.g. <code>kubectl config current-context</code>); medium if a process stays running</span><span class="pill rec">recommend: yes, v1, with “run on cd” as the default trigger</span></div>
+  </section>
+
+  <!-- ============================== 3 prompt -->
+  <section>
+    <div class="shead"><span class="num">3</span><h2>Replacing the prompt itself</h2></div>
+    <p class="what">
+      The other way to show the same information: a plugin takes over the <code>❯</code> line and draws its own prompt, like starship or powerlevel10k.
+      In tblocked the input is our own editor, not the shell's prompt, so a custom prompt would clash with the editor: multi-line editing,
+      the ghost text and the blinking <code>❯</code> would all need special cases. Chips (#2) show the same information without that.
+    </p>
+    <div class="compare">
+      <div><div class="label">Chips approach (#2)</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="ed"><div class="chips"><span class="chip cwd">~/code/tblocked</span><span class="chip git">⎇ main</span><span class="chip plug new">🦀 1.83</span></div>
+            <div class="in"><span class="p">❯</span> cargo bu<span class="g">ild --release</span></div></div>
+        </div>
+      </div>
+      <div><div class="label">Prompt replaced by a plugin</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="ed"><div class="in hl"><span class="seg a new">~/code/tblocked</span><span class="seg b"> main ✚1</span><span class="seg c">🦀 1.83</span><span class="acc"> ❯</span> cargo bu<span class="g">ild --release</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="pill cost-mid">cost: runs on every prompt, so latency matters more than RAM</span><span class="pill rec no">recommend: no — chips cover it; the editor owns the input line</span></div>
+  </section>
+
+  <!-- ============================== 4 decorations -->
+  <section>
+    <div class="shead"><span class="num">4</span><h2>Automatic block decorations</h2></div>
+    <p class="what">
+      Block actions (demo 03) wait for you to click a button. Decorations run automatically on every block's output: they turn
+      <code>src/term.rs:42:9</code> into a clickable “open in editor” link, add an error/warning count to the block header, or make
+      URLs and git hashes clickable. To keep this cheap they're <b>regex rules in the manifest</b> that tblocked runs itself.
+      No plugin process runs per block; one only starts when you click a link.
+    </p>
+    <div class="compare">
+      <div><div class="label">Without</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="mbody"><div class="blk err"><div class="bm"><span class="err">✗ 101</span><span>3.1s</span></div><div class="bc">cargo build</div>
+            <div class="bo"><span class="err">error[E0425]</span>: cannot find value `grid` in this scope
+  --> src/term.rs:42:9
+<span class="warn">warning</span>: unused import: `std::io`
+  --> src/main.rs:3:5
+see https://doc.rust-lang.org/error_codes/E0425.html</div></div></div>
+        </div>
+      </div>
+      <div><div class="label">With plugin: <b>rust-links</b> (declarative)</div>
+        <div class="mini"><div class="mhead"><span class="n">1</span>zsh — ~/code/tblocked</div>
+          <div class="mbody"><div class="blk err"><div class="bm"><span class="err">✗ 101</span><span>3.1s</span><span class="badge err new">1 error</span><span class="badge warn">1 warning</span></div><div class="bc">cargo build</div>
+            <div class="bo"><span class="err">error[E0425]</span>: cannot find value `grid` in this scope
+  --> <span class="deco-link new">src/term.rs:42:9</span>
+<span class="warn">warning</span>: unused import: `std::io`
+  --> <span class="deco-link">src/main.rs:3:5</span>
+see <span class="deco-link">https://doc.rust-lang.org/error_codes/E0425.html</span></div></div></div>
+        </div>
+        <pre class="dim" style="font-size:11px;margin:8px 0 0;white-space:pre-wrap">[[decorate]]
+match = '(?P&lt;path&gt;[\w./-]+\.rs):(?P&lt;line&gt;\d+):(?P&lt;col&gt;\d+)'
+action = "open"    # opens $EDITOR at path:line:col
+[[decorate]]
+match = '^error(\[E\d+\])?:'
+count = { label = "error", tone = "err" }</pre>
+      </div>
+    </div>
+    <div class="foot"><span class="pill cost-none">cost: ~none (tblocked runs the regexes once when a block finishes; no process)</span><span class="pill rec">recommend: yes, v1 — paths and URLs built in, plugins add rules</span></div>
+  </section>
+
+  <!-- ============================== 5 status bar -->
+  <section>
+    <div class="shead"><span class="num">5</span><h2>Status bar segments</h2></div>
+    <p class="what">
+      Small text items in the bottom bar, like battery, now playing or a pomodoro timer. This overlaps a lot with widget panes (bigger, interactive)
+      and with chips (per terminal). It's only worth adding if you want things visible without giving up a pane.
+    </p>
+    <div class="compare">
+      <div><div class="label">Without</div>
+        <div class="mini"><div class="mbody" style="min-height:60px"></div>
+          <div class="sb"><span>tab 1/3 · pane 1/4</span><span class="sp"></span><span>keys ?</span></div></div>
+      </div>
+      <div><div class="label">With plugins: <b>battery</b>, <b>music</b>, <b>pomodoro</b></div>
+        <div class="mini"><div class="mbody" style="min-height:60px"></div>
+          <div class="sb hl"><span>tab 1/3 · pane 1/4</span><span class="sp"></span><span class="new">⚡ 73%</span><span>♪ Boards of Canada</span><span class="warn">◷ 12:40</span><span>keys ?</span></div></div>
+      </div>
+    </div>
+    <div class="foot"><span class="pill cost-mid">cost: each segment needs a process that stays running or polls (≈5–40 MB each)</span><span class="pill rec no">recommend: later — widgets and chips cover most of this</span></div>
+  </section>
+
+  <!-- ============================== summary -->
+  <section>
+    <div class="shead"><h2>Summary</h2></div>
+    <table class="sum">
+      <tr><th>surface</th><th>how it runs</th><th>resource cost</th><th>v1?</th></tr>
+      <tr><td>widget pane <span class="dim">(demo 03)</span></td><td>long-running process while the pane is visible</td><td class="warn">5–40 MB per plugin (runtime-dependent)</td><td class="ok">yes</td></tr>
+      <tr><td>block action <span class="dim">(demo 03)</span></td><td>one-shot process on click</td><td class="ok">only while running</td><td class="ok">yes</td></tr>
+      <tr><td>1 · palette entries</td><td>listed in the manifest, process starts on use</td><td class="ok">none until used</td><td class="ok">yes</td></tr>
+      <tr><td>2 · context chips</td><td>short command on cd / prompt, cached</td><td class="ok">low</td><td class="ok">yes</td></tr>
+      <tr><td>3 · prompt replacement</td><td>runs on every prompt</td><td class="warn">latency on every prompt</td><td class="dim">no</td></tr>
+      <tr><td>4 · block decorations</td><td>regex rules in the manifest, run by tblocked</td><td class="ok">~none</td><td class="ok">yes</td></tr>
+      <tr><td>5 · status bar segments</td><td>long-running / polling process</td><td class="warn">5–40 MB each</td><td class="dim">later</td></tr>
+    </table>
+    <p class="note"><b>Pattern:</b> contributions <b>listed in the manifest</b> (palette entries, decoration rules, chip commands) cost nothing until
+      used. Only contributions that need a <b>running process</b> (widgets, status segments) cost RAM, so those start only when visible
+      and stop when hidden.</p>
+  </section>
+</div>
+</body>
+</html>

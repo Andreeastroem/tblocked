@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked — demo 05: blocks</title>
+<style>
+  :root {
+    --win-bg: radial-gradient(at 12% 18%, #1e2a4a 0, transparent 55%), radial-gradient(at 88% 22%, #3b1f4a 0, transparent 50%),
+              radial-gradient(at 72% 96%, #1e2a4a 0, transparent 55%), #0b0d14;
+    --pane-bg: rgba(20,24,36,.6); --solid: rgba(22,26,38,.94); --hover: rgba(255,255,255,.05); --head-bg: rgba(255,255,255,.03);
+    --fg: #d7dae0; --fg-dim: #7f8696; --ghost: rgba(215,218,224,.45); --border: rgba(255,255,255,.1);
+    --accent: #7aa2f7; --accent-2: #bb9af7; --ok: #9ece6a; --err: #f7768e; --warn: #e0af68; --sel: rgba(122,162,247,.14);
+    --mark: rgba(224,175,104,.28); --mark-cur: #e0af68; --lh: 19.5px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; color: var(--fg); font: 13px/1.5 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  body { background: var(--win-bg); display: flex; flex-direction: column; overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  input { font: inherit; color: var(--fg); }
+  .dim { color: var(--fg-dim); } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); } .acc { color: var(--accent); } .acc2 { color: var(--accent-2); }
+
+  .titlebar { height: 36px; flex: none; display: flex; align-items: center; padding-left: 76px; border-bottom: 1px solid var(--border);
+    background: rgba(20,24,36,.45); backdrop-filter: blur(16px); position: relative; }
+  .lights { position: absolute; left: 14px; top: 12px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); }
+  .tab { padding: 0 14px; height: 100%; display: flex; align-items: center; background: var(--hover); box-shadow: inset 0 -2px 0 var(--accent); }
+
+  .main { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    border-radius: 10px; background: var(--pane-bg); backdrop-filter: blur(18px) saturate(1.3); overflow: hidden; }
+  .phead { height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11px; color: var(--fg-dim);
+    background: var(--head-bg); border-bottom: 1px solid var(--border); }
+  .phead .n { background: var(--accent); color: #111; border-radius: 4px; padding: 0 5px; font-size: 10px; }
+  .phead .sp { flex: 1; }
+  .phead button { color: var(--fg-dim); padding: 0 6px; border-radius: 4px; } .phead button:hover { background: var(--hover); color: var(--fg); }
+
+  /* ---------- search + filter bar ---------- */
+  .find { flex: none; border-bottom: 1px solid var(--border); background: var(--solid); padding: 6px 10px; display: none; flex-direction: column; gap: 6px; }
+  .find.open { display: flex; }
+  .frow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .fbox { flex: 1 1 220px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; background: rgba(0,0,0,.15); }
+  .fbox:focus-within { border-color: var(--accent); }
+  .fbox input { flex: 1; min-width: 60px; background: none; border: 0; outline: none; }
+  .fbox.bad { border-color: var(--err); }
+  .tog { padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); color: var(--fg-dim); font-size: 12px; }
+  .tog:hover { color: var(--fg); }
+  .tog.on { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+  .seg button { padding: 1px 8px; color: var(--fg-dim); font-size: 12px; }
+  .seg button.on { background: var(--accent); color: #111; }
+  .count { color: var(--fg-dim); min-width: 120px; }
+  .count b { color: var(--fg); font-weight: 500; }
+  .flabel { color: var(--fg-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  select { font: inherit; font-size: 12px; color: var(--fg); background: rgba(0,0,0,.2); border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; }
+  .fsum { color: var(--fg-dim); margin-left: auto; }
+  .fsum button { color: var(--accent); }
+
+  /* ---------- block list ---------- */
+  .listwrap { flex: 1; position: relative; min-height: 0; }
+  .list { position: absolute; inset: 0; overflow-y: auto; padding: 6px 0 40px; scrollbar-width: thin; }
+  .list::-webkit-scrollbar { width: 10px; } .list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.14); border-radius: 5px; }
+  .gutter { position: absolute; top: 0; bottom: 0; right: 11px; width: 8px; pointer-events: none; }
+  .tick { position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; pointer-events: auto; cursor: pointer; }
+  .tick.b { background: rgba(255,255,255,.22); height: 1px; } .tick.f { background: var(--err); height: 3px; } .tick.m { background: var(--mark-cur); left: 2px; right: 2px; }
+
+  .block { margin: 0 22px 6px 8px; border-radius: 6px; border: 1px solid transparent; }
+  .block.sel { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .block.fail { box-shadow: inset 3px 0 0 var(--err); }
+  .bhead { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 4px 10px; font-size: 11px; color: var(--fg-dim);
+    border-radius: 6px 6px 0 0; cursor: pointer; }
+  .bhead.stuck { background: var(--solid); backdrop-filter: blur(10px); box-shadow: 0 6px 14px rgba(0,0,0,.35); border-bottom: 1px solid var(--border); border-radius: 0; }
+  .bhead .cmdmini { display: none; color: var(--fg); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bhead.stuck .cmdmini { display: inline; }
+  .bhead.stuck .cmdmini::before { content: "❯ "; color: var(--accent); }
+  .prog { color: var(--accent); display: none; } .bhead.stuck .prog { display: inline; }
+  .mcount { color: var(--mark-cur); }
+  .acts { margin-left: auto; display: flex; gap: 2px; opacity: 0; }
+  .block:hover .acts, .block.sel .acts, .bhead.stuck .acts { opacity: 1; }
+  .acts button { padding: 0 6px; border-radius: 4px; color: var(--fg-dim); } .acts button:hover { background: var(--hover); color: var(--fg); }
+  .bcmd { padding: 0 10px; white-space: pre-wrap; word-break: break-all; }
+  .bcmd::before { content: "❯ "; color: var(--accent); }
+  .block.fail .bcmd::before { color: var(--err); }
+  .out { padding: 2px 0 6px; }
+  .ln { padding: 0 10px; white-space: pre-wrap; word-break: break-word; min-height: var(--lh); }
+  .ln .lnum { display: inline-block; width: 4.5ch; color: var(--fg-dim); opacity: .6; text-align: right; margin-right: 1.5ch; user-select: none; }
+  .ln.t-err { color: var(--err); } .ln.t-warn { color: var(--warn); } .ln.t-ok { color: var(--ok); } .ln.t-dim { color: var(--fg-dim); }
+  mark { background: var(--mark); color: inherit; border-radius: 2px; }
+  mark.cur { background: var(--mark-cur); color: #111; box-shadow: 0 0 0 1px var(--mark-cur); }
+  .link { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-underline-offset: 3px; cursor: pointer; }
+  .foldrow, .gap { margin: 3px 10px; padding: 2px 8px; border-radius: 5px; font-size: 11px; color: var(--fg-dim); background: var(--hover); cursor: pointer; }
+  .foldrow:hover { color: var(--fg); } .foldrow .mc { color: var(--mark-cur); }
+  .gap { background: none; cursor: default; padding: 0 8px; }
+  .hidden-run { margin: 2px 22px 8px 8px; padding: 2px 10px; font-size: 11px; color: var(--fg-dim); border: 1px dashed var(--border); border-radius: 6px; cursor: pointer; }
+  .hidden-run:hover { color: var(--fg); }
+  .lf { display: flex; align-items: center; gap: 6px; margin: 2px 10px 4px; padding: 3px 8px; border-radius: 6px; background: var(--solid); border: 1px solid var(--accent); font-size: 12px; flex-wrap: wrap; }
+  .lf input { flex: 1; min-width: 80px; background: none; border: 0; outline: none; }
+  .lf .seg button { font-size: 11px; }
+  .empty { padding: 20px; color: var(--fg-dim); text-align: center; }
+
+  /* ---------- input ---------- */
+  .editor { flex: none; border-top: 1px solid var(--border); background: rgba(255,255,255,.035); padding: 7px 12px 9px; }
+  .chips { display: flex; gap: 8px; font-size: 11px; margin-bottom: 3px; }
+  .chip { padding: 0 7px; border-radius: 10px; background: var(--hover); } .chip.cwd { color: var(--accent); } .chip.git { color: var(--accent-2); }
+  .inrow { display: flex; gap: 8px; } .prompt { color: var(--accent); animation: blink 1.06s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .inrow input { flex: 1; background: none; border: 0; outline: none; caret-color: var(--accent); }
+
+  /* ---------- side card ---------- */
+  .side { width: 300px; flex: none; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: rgba(10,12,20,.45);
+    backdrop-filter: blur(14px); padding: 12px 14px; font-size: 12px; }
+  .side h3 { font-size: 12px; margin: 0 0 8px; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+  .side ol { margin: 0 0 16px; padding-left: 18px; } .side li { margin-bottom: 7px; }
+  .side kbd { font: inherit; color: var(--accent-2); }
+  .side .res { color: var(--fg-dim); } .side .res b { color: var(--fg); font-weight: 500; }
+  @media (max-width: 900px) { .side { display: none; } }
+
+  /* remembered-filter chip + auto-fold toggle in pane header */
+  .fchip { display: none; align-items: center; gap: 6px; padding: 0 8px; border-radius: 10px; color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 12%, transparent); cursor: pointer; }
+  .fchip.show { display: inline-flex; }
+  .fchip .x { color: var(--fg-dim); } .fchip .x:hover { color: var(--fg); }
+  .phead button.on { color: var(--accent); }
+
+  /* ---------- search all panes (⌘⇧F) ---------- */
+  .gs-wrap { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.35); backdrop-filter: blur(3px); display: none; align-items: flex-start; justify-content: center; padding-top: 70px; }
+  .gs-wrap.show { display: flex; }
+  .gs { width: min(860px, calc(100% - 32px)); max-height: calc(100vh - 120px); display: flex; flex-direction: column; background: var(--solid);
+    border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 70px rgba(0,0,0,.5); overflow: hidden; }
+  .gs-top { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .gs-top input { flex: 1; min-width: 160px; background: none; border: 0; outline: none; font-size: 14px; }
+  .gs-res { overflow-y: auto; padding: 6px 0; }
+  .gs-pane { display: flex; align-items: center; gap: 10px; padding: 6px 14px 3px; cursor: pointer; }
+  .gs-pane .pn { background: var(--hover); border-radius: 4px; padding: 0 6px; font-size: 11px; color: var(--fg-dim); }
+  .gs-pane .tt { color: var(--fg); } .gs-pane .meta { font-size: 11px; color: var(--fg-dim); }
+  .gs-pane .cnt { margin-left: auto; color: var(--mark-cur); font-size: 11px; }
+  .gs-pane .here { color: var(--accent); font-size: 11px; }
+  .gs-line { display: flex; gap: 10px; padding: 1px 14px 1px 36px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+  .gs-line .c { color: var(--fg-dim); font-size: 11px; min-width: 150px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .gs-line .t { overflow: hidden; text-overflow: ellipsis; }
+  .gs-more { padding: 0 14px 6px 36px; font-size: 11px; color: var(--fg-dim); }
+  .gs-pane.on, .gs-line.on { background: var(--sel); }
+  .gs-foot { border-top: 1px solid var(--border); padding: 6px 12px; font-size: 11px; color: var(--fg-dim); display: flex; gap: 14px; flex-wrap: wrap; }
+
+  .toast { position: fixed; z-index: 90; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--solid); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: calc(100% - 32px); }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><div class="tab">blocks</div></div>
+
+<div class="main">
+  <div class="pane">
+    <div class="phead"><span class="n">1</span><span>zsh — <span id="hcwd"></span></span><span class="sp"></span>
+      <span class="fchip" id="fchip" title="Filters are remembered for this pane — click to edit"></span>
+      <button id="autoFold" title="Auto-fold long output (⇧⌘.)"></button>
+      <button id="openFind" title="Search & filter (⌘F)">⌕ search &amp; filter</button>
+      <button id="openGlobal" title="Search all panes (⌘⇧F)">⌕ all panes</button></div>
+
+    <div class="find" id="find">
+      <div class="frow">
+        <div class="fbox" id="fbox"><span class="dim">⌕</span><input id="q" placeholder="search blocks…  (Enter / ⇧Enter)" spellcheck="false" autocomplete="off"></div>
+        <button class="tog" id="tCase" title="Match case (⌥C)">Aa</button>
+        <button class="tog" id="tRegex" title="Regex (⌥R)">.*</button>
+        <span class="seg" id="scope"><button data-s="all" class="on">all</button><button data-s="cmd">commands</button><button data-s="out">output</button></span>
+        <button class="tog" id="tOnly" title="Hide blocks without matches (⌥L)">only matching</button>
+        <span class="count" id="count"></span>
+        <button class="tog" id="prev" title="Previous (⇧Enter / ⇧⌘G)">↑</button><button class="tog" id="next" title="Next (Enter / ⌘G)">↓</button>
+        <button class="tog" id="closeFind" title="Close (Esc)">✕</button>
+      </div>
+      <div class="frow">
+        <span class="flabel">filter</span>
+        <span class="seg" id="fStatus"><button data-v="all" class="on">all</button><button data-v="fail">✗ failed</button><button data-v="ok">✓ ok</button></span>
+        <button class="tog" id="fSlow" title="Only blocks that took longer than 1s">slow &gt; 1s</button>
+        <select id="fCwd"></select>
+        <span class="fsum" id="fsum"></span>
+      </div>
+    </div>
+
+    <div class="listwrap"><div class="list" id="list"></div><div class="gutter" id="gutter"></div></div>
+
+    <div class="editor">
+      <div class="chips"><span class="chip cwd" id="ccwd"></span><span class="chip git" id="cgit"></span></div>
+      <div class="inrow"><span class="prompt">❯</span><input id="in" spellcheck="false" autocomplete="off" placeholder="try: seq 3000 · echo hi · false · clear"></div>
+    </div>
+  </div>
+
+  <aside class="side">
+    <h3>Try this</h3>
+    <ol>
+      <li><b>Sticky header:</b> scroll through <span class="acc2">cargo test</span>. Its header sticks to the top with the command and <span class="acc">line N / 226</span>. Click it to jump to the block's start.</li>
+      <li><kbd>⌘F</kbd> and type <span class="acc2">error</span>. Matches are highlighted across all blocks, and a count shows. <kbd>Enter</kbd> / <kbd>⇧Enter</kbd> move between them. The ticks next to the scrollbar show where matches are; click one to jump.</li>
+      <li>Turn on <span class="acc2">only matching</span> (<kbd>⌥L</kbd>). Blocks without matches collapse into a “··· N blocks hidden” line.</li>
+      <li>Filters: <span class="acc2">✗ failed</span>, <span class="acc2">slow &gt; 1s</span>, or pick a directory. They combine with search. Close the bar with <kbd>Esc</kbd>: the filters stay on for this pane, and an orange chip in the pane header says so. Click it to edit, or ✕ to clear.</li>
+      <li><kbd>⌘⇧F</kbd> <b>searches every pane</b> in every tab. Try <span class="acc2">error</span>: results are grouped by pane, and pane titles and directories count too (try <span class="acc2">psql</span> or <span class="acc2">web</span>). <kbd>↑↓</kbd> <kbd>↩</kbd> goes to that pane and match.</li>
+      <li>The <span class="acc2">kubectl logs</span> block (523 lines) is folded to its first and last lines. Search still finds matches inside the hidden part and opens it when you jump there.</li>
+      <li><kbd>⌘.</kbd> folds/unfolds the current block (the selected one, else the one whose header is stuck at the top). <kbd>⇧⌘.</kbd> turns auto-fold on or off for the pane (also the <span class="acc2">auto-fold</span> button in the header).</li>
+      <li>Filter lines inside one block: hover <span class="acc2">kubectl logs</span>, click <span class="acc2">filter lines</span> (or select it and press <kbd>⌥⌘F</kbd>), and type <span class="acc2">ERROR</span>. Try context <span class="acc2">±2</span>.</li>
+      <li><kbd>⌘↑</kbd> / <kbd>⌘↓</kbd> jump between blocks and select them.</li>
+      <li>Click <span class="acc">src/term.rs:42:9</span> in the failed <span class="acc2">cargo build</span>. It opens in <b>vim</b>, which takes over the pane (the default editor).</li>
+      <li>Run <span class="acc2">seq 5000</span> to see a long output folded automatically.</li>
+    </ol>
+    <h3>Resource notes</h3>
+    <p class="res"><b>Rendering:</b> the real app lays out only the lines on screen, so a block with 100k lines costs no more to draw than one with 20.</p>
+    <p class="res"><b>Search:</b> runs on a background thread over the capped scrollback, updating the results as it goes. Typing never blocks the UI. Very large result sets are counted but only the visible ones are highlighted.</p>
+    <p class="res"><b>Block filters</b> only look at each block's status, duration and directory, so they're nearly free. <b>Sticky header</b> is just a position lookup when you scroll.</p>
+  </aside>
+</div>
+<div class="toast" id="toast"></div>
+
+<div class="gs-wrap" id="gsWrap"><div class="gs">
+  <div class="gs-top"><span class="dim">⌕ all panes</span><input id="gq" placeholder="search every pane in every tab…" spellcheck="false" autocomplete="off">
+    <button class="tog" id="gCase" title="Match case">Aa</button><button class="tog" id="gRegex" title="Regex">.*</button><span class="count" id="gcount"></span></div>
+  <div class="gs-res" id="gres"></div>
+  <div class="gs-foot"><span>↑↓ move</span><span>↩ go to pane + match</span><span>matches in titles, cwd and commands also count — handy for finding a pane</span><span>esc close</span></div>
+</div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function toast(m) { const t = $("#toast"); t.innerHTML = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600); }
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pick = a => a[Math.floor(rnd() * a.length)];
+const hex = n => Array.from({ length: n }, () => "0123456789abcdef"[Math.floor(rnd() * 16)]).join("");
+const FOLD_AT = 300, HEAD = 12, TAIL = 8;
+let autoFold = true;                                     // pane setting, toggled with ⇧⌘.
+const canFold = b => b.lines.length > HEAD + TAIL + 4;
+// b.fold: null = follow the pane's auto-fold rule, true/false = user override via ⌘. or "show all"
+const isFolded = b => canFold(b) && (b.fold ?? (autoFold && b.lines.length > FOLD_AT));
+
+/* ============================================================ fake history */
+function gitLog() {
+  const m = ["add pty spawn", "grid + vte parser", "resize reflow", "fix cursor blink timing", "block boundaries via OSC 133", "theme tokens",
+    "glass background cache", "plugin host skeleton", "stdin event loop", "hover tooltips", "sticky headers", "search engine", "scrollback cap",
+    "wgpu glyph atlas", "fix utf-8 split at chunk boundary", "input editor word motions", "history ghost suggestion", "pane split tree",
+    "magnify animation", "config.toml loader"];
+  return Array.from({ length: 40 }, (_, i) => `${hex(7)} ${m[i % m.length]}${i >= 20 ? " (follow-up)" : ""}`);
+}
+const CARGO_BUILD = `   Compiling tblocked v0.1.0 (/Users/you/code/tblocked)
+error[E0425]: cannot find value \`grid\` in this scope
+  --> src/term.rs:42:9
+   |
+42 |         grid.resize(cols, rows);
+   |         ^^^^ not found in this scope
+warning: unused import: \`std::io\`
+ --> src/main.rs:3:5
+  |
+3 | use std::io;
+  |     ^^^^^^^
+For more information about this error, try \`rustc --explain E0425\` or see https://doc.rust-lang.org/error_codes/E0425.html
+error: could not compile \`tblocked\` (bin "tblocked") due to 1 previous error; 1 warning emitted`.split("\n");
+function cargoTest() {
+  const mods = ["grid", "parser", "pty", "blocks", "editor", "search", "theme", "plugin", "layout", "render"];
+  const names = ["resize_shrinks_cols", "wraps_long_lines", "handles_utf8_boundary", "osc133_marks_prompt", "scrollback_cap_evicts_oldest",
+    "ghost_suggestion_prefers_recent", "word_left_stops_at_punct", "split_inserts_sibling", "magnify_restores_rect", "regex_case_insensitive",
+    "filter_hides_failed", "sticky_header_progress", "decorate_rust_paths", "hot_reload_debounces", "derives_dim_color", "alpha_blend_glass",
+    "atlas_evicts_lru", "blink_pauses_on_input", "selection_extends_by_word", "clipboard_osc52", "redraw_only_on_damage", "idle_has_no_timers"];
+  const out = ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.98s", "     Running unittests src/main.rs (target/debug/deps/tblocked-3f2a91c0)", "", "running 220 tests"];
+  let ig = 0;
+  mods.forEach(m => names.forEach(n => { const ign = rnd() < .03 && ig < 6; if (ign) ig++; out.push(`test ${m}::tests::${n} ... ${ign ? "ignored" : "ok"}`); }));
+  out.push("", `test result: ok. ${220 - ig} passed; 0 failed; ${ig} ignored; 0 measured; 0 filtered out; finished in 3.42s`);
+  return out;
+}
+function kubeLogs() {
+  const ok = ["GET /api/users 200", "GET /api/orders 200", "POST /api/orders 201", "GET /health 200", "GET /api/plugins 200", "PUT /api/users/42 204"];
+  const warn = ["slow query 812ms: SELECT * FROM orders WHERE user_id = $1", "retrying payments-svc (attempt 2/3)", "cache miss storm: 120 misses/s", "request body > 1MB, truncated log"];
+  const err = ["upstream timeout: payments-svc after 5000ms", "panic recovered: nil pointer dereference in handler /api/orders", "db: connection reset by peer", "ERROR 503 returned to client: circuit open"];
+  let t = 11 * 3600 + 2 * 60;
+  return Array.from({ length: 523 }, () => {
+    t += Math.floor(rnd() * 7) + 1;
+    const ts = `2026-11-27T${String(Math.floor(t / 3600)).padStart(2, "0")}:${String(Math.floor(t / 60) % 60).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}Z`;
+    const r = rnd();
+    if (r < .035) return `${ts} ERROR ${pick(err)} trace=${hex(8)}`;
+    if (r < .1) return `${ts} WARN  ${pick(warn)}`;
+    return `${ts} INFO  ${pick(ok)} ${Math.floor(rnd() * 40) + 2}ms`;
+  });
+}
+function npmInstall() {
+  const pk = ["react", "react-dom", "vite", "esbuild", "typescript", "zod", "@tanstack/query", "clsx", "date-fns", "lodash", "postcss", "autoprefixer", "eslint", "prettier", "vitest"];
+  const out = [];
+  for (let i = 0; i < 82; i++) {
+    if (rnd() < .12) out.push(`npm WARN deprecated ${pick(["inflight@1.0.6", "glob@7.2.3", "rimraf@3.0.2", "abab@2.0.6"])}: This module is not supported, and leaks memory.`);
+    else out.push(`npm http fetch GET 200 https://registry.npmjs.org/${pick(pk)} ${Math.floor(rnd() * 90) + 8}ms (cache ${rnd() < .6 ? "hit" : "miss"})`);
+  }
+  out.push("", "added 812 packages, and audited 813 packages in 14s", "", "124 packages are looking for funding", "  run `npm fund` for details", "", "found 0 vulnerabilities");
+  return out;
+}
+const LS = `total 64
+drwxr-xr-x  14 you  staff   448 Nov 27 09:10 .
+drwxr-xr-x   6 you  staff   192 Nov 20 18:22 ..
+-rw-r--r--   1 you  staff   220 Nov 27 09:10 .gitignore
+drwxr-xr-x   9 you  staff   288 Nov 27 13:40 node_modules
+-rw-r--r--   1 you  staff  1840 Nov 27 13:40 package.json
+-rw-r--r--   1 you  staff 88012 Nov 27 13:40 package-lock.json
+drwxr-xr-x   5 you  staff   160 Nov 27 09:10 public
+drwxr-xr-x  12 you  staff   384 Nov 27 12:02 src
+-rw-r--r--   1 you  staff   512 Nov 27 09:10 tsconfig.json
+-rw-r--r--   1 you  staff   340 Nov 27 09:10 vite.config.ts`.split("\n");
+const MAKE_DEPLOY = `docker build -t api:dev .
+[+] Building 21.4s (9/12)
+ => [internal] load build definition from Dockerfile                      0.0s
+ => [build 1/5] FROM docker.io/library/golang:1.23                         2.1s
+ => [build 2/5] COPY go.mod go.sum ./                                      0.1s
+ => [build 3/5] RUN go mod download                                       11.2s
+ => [build 4/5] COPY . .                                                   0.3s
+ => ERROR [build 5/5] RUN go build ./...                                   7.6s
+------
+ > [build 5/5] RUN go build ./...:
+internal/orders/handler.go:88:14: undefined: paymentsClient
+------
+ERROR: failed to solve: process "/bin/sh -c go build ./..." did not complete successfully: exit code: 1
+make: *** [deploy] Error 2`.split("\n");
+const HEALTH = `{
+  "status": "degraded",
+  "db": "ok",
+  "payments": "timeout",
+  "uptime_s": 18233
+}`.split("\n");
+
+let bid = 0;
+const B = (cmd, cwd, exit, dur, at, lines = []) => ({ id: ++bid, cmd, cwd, exit, dur, at, lines, collapsed: false, fold: null, lf: null });
+let blocks = [
+  B("cd ~/code/tblocked", "~", 0, 3, "09:12"),
+  B("git log --oneline -40", "~/code/tblocked", 0, 84, "09:12", gitLog()),
+  B("cargo build", "~/code/tblocked", 101, 4120, "09:20", CARGO_BUILD),
+  B("cargo test", "~/code/tblocked", 0, 8410, "09:24", cargoTest()),
+  B("cd ~/code/api", "~/code/tblocked", 0, 2, "11:40"),
+  B("kubectl logs api-7d9f8-x2kq --since=1h", "~/code/api", 0, 1240, "11:41", kubeLogs()),
+  B("make deploy", "~/code/api", 2, 22700, "11:48", MAKE_DEPLOY),
+  B("curl -s localhost:8080/health", "~/code/api", 0, 46, "11:52", HEALTH),
+  B("cd ~/code/web && npm install", "~/code/api", 0, 14200, "13:39", npmInstall()),
+  B("ls -la", "~/code/web", 0, 12, "13:40", LS),
+];
+let cwd = "~/code/web";
+
+/* ============================================================ state */
+const S = { open: false, q: "", cas: false, regex: false, scope: "all", only: false, matches: [], cur: -1, err: false };
+const F = { status: "all", slow: false, cwd: "all" };
+let selected = null, byLine = new Map(), byBlock = new Map();
+const list = $("#list");
+
+const passesFilter = b => (F.status === "all" || (F.status === "fail" ? b.exit !== 0 : b.exit === 0)) && (!F.slow || b.dur > 1000) && (F.cwd === "all" || b.cwd === F.cwd);
+const isVisible = b => passesFilter(b) && (!(S.open && S.only && S.q) || byBlock.has(b.id));
+const toneOf = l => /\bERROR\b|^error|panicked|FAILED|Error \d/.test(l) ? "t-err" : /\bWARN\b|^warning/.test(l) ? "t-warn" : /^test result: ok|found 0 vulnerabilities/.test(l) ? "t-ok" : / \.\.\. ignored$|^\s+(\||-->|=)/.test(l) ? "t-dim" : "";
+const fmtDur = ms => ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s";
+
+function buildRegex(q, cas, regex) {
+  if (!q) return null;
+  try { return new RegExp(regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g" + (cas ? "" : "i")); } catch { return undefined; }
+}
+function computeMatches() {
+  S.matches = []; byLine = new Map(); byBlock = new Map();
+  const re = S.open ? buildRegex(S.q, S.cas, S.regex) : null;
+  S.err = re === undefined;
+  if (!re) return;
+  const add = (b, line, text) => {
+    re.lastIndex = 0; let m;
+    while ((m = re.exec(text))) {
+      if (m[0] === "") { re.lastIndex++; continue; }
+      const x = { g: S.matches.length, b: b.id, line, s: m.index, e: m.index + m[0].length };
+      S.matches.push(x);
+      const k = b.id + ":" + line; (byLine.get(k) || byLine.set(k, []).get(k)).push(x);
+      byBlock.set(b.id, (byBlock.get(b.id) || 0) + 1);
+    }
+  };
+  for (const b of blocks) {
+    if (!passesFilter(b)) continue;
+    if (S.scope !== "out") add(b, -1, b.cmd);
+    if (S.scope !== "cmd") b.lines.forEach((l, i) => add(b, i, l));
+  }
+  if (S.cur >= S.matches.length) S.cur = S.matches.length - 1;
+}
+
+/* ============================================================ rendering */
+const LINK = /((?:src|tests|benches|internal)\/[\w/.-]+\.(?:rs|go|ts):\d+(?::\d+)?)|(https?:\/\/[^\s"]+)/g;
+function linkify(text) {
+  let out = "", last = 0, m; LINK.lastIndex = 0;
+  while ((m = LINK.exec(text))) {
+    out += esc(text.slice(last, m.index));
+    out += m[1] ? `<span class="link" data-open="${esc(m[1])}" title="open in vim">${esc(m[1])}</span>` : `<span class="link" data-url="${esc(m[2])}">${esc(m[2])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+function hl(text, ms) {
+  if (!ms) return linkify(text);
+  let out = "", last = 0;
+  for (const m of ms) { out += esc(text.slice(last, m.s)) + `<mark data-g="${m.g}"${m.g === S.cur ? ' class="cur"' : ""}>${esc(text.slice(m.s, m.e))}</mark>`; last = m.e; }
+  return out + esc(text.slice(last));
+}
+const line = (b, i, nums) => `<div class="ln ${toneOf(b.lines[i])}" data-i="${i}">${nums ? `<span class="lnum">${i + 1}</span>` : ""}${hl(b.lines[i], byLine.get(b.id + ":" + i))}</div>`;
+
+function lfIndices(b) {
+  const re = buildRegex(b.lf.q, false, b.lf.regex);
+  if (!re) return { idx: re === null ? b.lines.map((_, i) => i) : [], bad: re === undefined, hits: 0 };
+  const hits = []; b.lines.forEach((l, i) => { re.lastIndex = 0; if (re.test(l)) hits.push(i); });
+  const set = new Set(); hits.forEach(i => { for (let k = i - b.lf.ctx; k <= i + b.lf.ctx; k++) if (k >= 0 && k < b.lines.length) set.add(k); });
+  return { idx: [...set].sort((a, c) => a - c), bad: false, hits: hits.length };
+}
+
+function renderBlock(b) {
+  const n = b.lines.length, mc = byBlock.get(b.id) || 0;
+  let body = "";
+  if (b.lf) {
+    const { idx, bad, hits } = lfIndices(b);
+    body += `<div class="lf" data-b="${b.id}"><span class="dim">filter lines</span><input data-lf="${b.id}" value="${esc(b.lf.q)}" placeholder="text or regex…" spellcheck="false"${bad ? ' style="color:var(--err)"' : ""}>
+      <span class="dim">context</span><span class="seg">${[0, 2, 5].map(c => `<button data-ctx="${c}" class="${b.lf.ctx === c ? "on" : ""}">±${c}</button>`).join("")}</span>
+      <span class="dim">${b.lf.q ? `${hits} of ${n} lines` : `${n} lines`}</span><button class="tog" data-lfclose>✕</button></div>`;
+    if (!b.collapsed) {
+      body += `<div class="out">`;
+      let prev = -1;
+      for (const i of idx) { if (prev >= 0 && i > prev + 1) body += `<div class="gap">··· ${i - prev - 1} lines</div>`; body += line(b, i, true); prev = i; }
+      body += idx.length ? "" : `<div class="gap">no matching lines</div>`;
+      body += `</div>`;
+    }
+  } else if (!b.collapsed && n) {
+    body += `<div class="out">`;
+    if (isFolded(b)) {
+      let hiddenMatches = 0;
+      for (let i = HEAD; i < n - TAIL; i++) hiddenMatches += (byLine.get(b.id + ":" + i) || []).length;
+      for (let i = 0; i < HEAD; i++) body += line(b, i);
+      body += `<div class="foldrow" data-expand="${b.id}">··· ${n - HEAD - TAIL} lines folded${hiddenMatches ? ` · <span class="mc">${hiddenMatches} matches inside</span>` : ""} · <u>show all</u> (⌘.) · ⌥⌘F filter lines</div>`;
+      for (let i = n - TAIL; i < n; i++) body += line(b, i);
+    } else for (let i = 0; i < n; i++) body += line(b, i);
+    body += `</div>`;
+  }
+  return `<div class="block${b.exit ? " fail" : ""}${selected === b.id ? " sel" : ""}" data-b="${b.id}">
+    <div class="bhead" data-b="${b.id}"><span class="${b.exit ? "err" : "ok"}">${b.exit ? "✗" : "✓"} ${b.exit}</span><span>${fmtDur(b.dur)}</span><span>${esc(b.cwd)}</span><span>${b.at}</span>
+      ${n ? `<span>${n} lines</span>` : ""}${mc ? `<span class="mcount">${mc} match${mc > 1 ? "es" : ""}</span>` : ""}<span class="cmdmini">${esc(b.cmd)}</span><span class="prog"></span>
+      <span class="acts">${n ? `<button data-act="lines">filter lines</button>` : ""}${n ? `<button data-act="fold">${b.collapsed ? "unfold" : "fold"}</button>` : ""}<button data-act="copy">copy</button></span></div>
+    <div class="bcmd">${hl(b.cmd, byLine.get(b.id + ":-1"))}</div>${b.collapsed && n ? `<div class="foldrow" data-unfold="${b.id}">folded · ${n} lines</div>` : ""}${body}</div>`;
+}
+
+function render(keepScroll = true) {
+  // remember focus inside the list (line-filter inputs get re-created)
+  const ae = document.activeElement, lfFocus = ae?.dataset?.lf ? { id: ae.dataset.lf, s: ae.selectionStart } : null;
+  const st = list.scrollTop;
+  computeMatches();
+  const html = []; let run = 0;
+  const flush = () => { if (run) html.push(`<div class="hidden-run" data-showall>··· ${run} block${run > 1 ? "s" : ""} hidden by ${S.only && S.q ? "search / " : ""}filter · <u>show</u></div>`); run = 0; };
+  for (const b of blocks) { if (!isVisible(b)) { run++; continue; } flush(); html.push(renderBlock(b)); }
+  flush();
+  list.innerHTML = html.join("") || `<div class="empty">no blocks</div>`;
+  if (keepScroll) list.scrollTop = st;
+  if (lfFocus) { const i = list.querySelector(`input[data-lf="${lfFocus.id}"]`); if (i) { i.focus(); i.setSelectionRange(lfFocus.s, lfFocus.s); } }
+  updateCount(); updateGutter(); updateSticky(); syncHeader();
+}
+
+function updateCount() {
+  const c = $("#count"), n = S.matches.length;
+  $("#fbox").classList.toggle("bad", S.err);
+  c.innerHTML = S.err ? `<span class="err">invalid regex</span>` : !S.q ? "" : n ? `<b>${S.cur + 1 || "–"}</b> / ${n} in ${byBlock.size} block${byBlock.size > 1 ? "s" : ""}` : `<span class="dim">no matches</span>`;
+  const shown = blocks.filter(isVisible).length, filt = F.status !== "all" || F.slow || F.cwd !== "all";
+  $("#fsum").innerHTML = filt || (S.only && S.q) ? `showing ${shown} of ${blocks.length} blocks · <button id="clearF">clear</button>` : `${blocks.length} blocks`;
+  $("#clearF")?.addEventListener("click", clearFilters);
+}
+function clearFilters() { F.status = "all"; F.slow = false; F.cwd = "all"; S.only = false; syncFilterUI(); render(); }
+
+/* ---------- scrollbar gutter: block starts, failed blocks, matches ---------- */
+function updateGutter() {
+  const g = $("#gutter"), H = list.clientHeight, total = list.scrollHeight;
+  if (total <= H) { g.innerHTML = ""; return; }
+  const y = el => Math.round(el.offsetTop / total * H);
+  const ticks = [], seen = new Set();
+  list.querySelectorAll(".block").forEach(el => ticks.push(`<div class="tick ${el.classList.contains("fail") ? "f" : "b"}" style="top:${y(el)}px" data-jump="${el.dataset.b}"></div>`));
+  list.querySelectorAll("mark").forEach(m => { const p = y(m.closest(".ln, .bcmd")); if (!seen.has(p)) { seen.add(p); ticks.push(`<div class="tick m" style="top:${p}px" data-g="${m.dataset.g}"></div>`); } });
+  // matches folded away still get a tick on their block's fold row
+  list.querySelectorAll(".foldrow .mc").forEach(m => ticks.push(`<div class="tick m" style="top:${y(m.closest(".foldrow"))}px"></div>`));
+  g.innerHTML = ticks.join("");
+}
+$("#gutter").addEventListener("click", e => {
+  const t = e.target;
+  if (t.dataset.g) gotoMatch(+t.dataset.g);
+  else if (t.dataset.jump) { const el = list.querySelector(`.block[data-b="${t.dataset.jump}"]`); list.scrollTop = el.offsetTop - 4; }
+});
+
+/* ---------- sticky header progress ---------- */
+let raf = 0;
+function updateSticky() {
+  const top = list.scrollTop;
+  list.querySelectorAll(".bhead.stuck").forEach(h => h.classList.remove("stuck"));
+  for (const el of list.querySelectorAll(".block")) {
+    if (el.offsetTop < top + 2 && el.offsetTop + el.offsetHeight > top + 40) {
+      const h = el.querySelector(".bhead"), b = blocks.find(x => x.id === +el.dataset.b);
+      if (top - el.offsetTop < 4) break;                     // block starts at the top: nothing is "stuck" yet
+      h.classList.add("stuck");
+      const lines = el.querySelectorAll(".ln"); let first = null;
+      for (const ln of lines) if (ln.offsetTop + ln.offsetHeight > top + h.offsetHeight) { first = ln; break; }   // .ln offsets are relative to .list
+      if (first) h.querySelector(".prog").textContent = `line ${+first.dataset.i + 1} / ${b.lines.length}  ↑ top`;
+      break;
+    }
+  }
+}
+list.addEventListener("scroll", () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(updateSticky); });
+addEventListener("resize", () => { updateGutter(); updateSticky(); });
+
+/* ============================================================ search */
+function openFind() { S.open = true; $("#find").classList.add("open"); $("#q").focus(); $("#q").select(); render(); }
+function closeFind() { S.open = false; S.cur = -1; $("#find").classList.remove("open"); render(); $("#in").focus(); }
+function gotoMatch(g) {
+  if (!S.matches.length) return;
+  S.cur = (g + S.matches.length) % S.matches.length;
+  const m = S.matches[S.cur], b = blocks.find(x => x.id === m.b);
+  let structural = false;
+  if (b.collapsed) { b.collapsed = false; structural = true; }
+  if (isFolded(b) && m.line >= HEAD && m.line < b.lines.length - TAIL && !b.lf) { b.fold = false; structural = true; }
+  if (b.lf && m.line >= 0 && !lfIndices(b).idx.includes(m.line)) { b.lf = null; structural = true; }
+  if (structural) render();
+  else { list.querySelectorAll("mark.cur").forEach(x => x.classList.remove("cur")); list.querySelector(`mark[data-g="${S.cur}"]`)?.classList.add("cur"); updateCount(); }
+  const el = list.querySelector(`mark[data-g="${S.cur}"]`);
+  if (el) { const r = el.getBoundingClientRect(), lr = list.getBoundingClientRect(); list.scrollTop += r.top - lr.top - lr.height / 2; }
+}
+let qT;
+$("#q").addEventListener("input", e => { S.q = e.target.value; S.cur = -1; clearTimeout(qT); qT = setTimeout(() => { render(); if (S.matches.length) gotoMatch(0); }, 90); });
+$("#q").addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); gotoMatch(S.cur + (e.shiftKey ? -1 : 1)); }
+});
+const toggle = (k, id) => { S[k] = !S[k]; $(id).classList.toggle("on", S[k]); S.cur = -1; render(); if (S.matches.length && k !== "only") gotoMatch(0); };
+$("#tCase").onclick = () => toggle("cas", "#tCase");
+$("#tRegex").onclick = () => toggle("regex", "#tRegex");
+$("#tOnly").onclick = () => toggle("only", "#tOnly");
+$("#prev").onclick = () => gotoMatch(S.cur - 1);
+$("#next").onclick = () => gotoMatch(S.cur + 1);
+$("#closeFind").onclick = closeFind;
+$("#openFind").onclick = openFind;
+$("#scope").addEventListener("click", e => { const s = e.target.dataset.s; if (!s) return; S.scope = s; S.cur = -1;
+  $("#scope").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.s === s)); render(); });
+
+/* ============================================================ filters */
+function syncFilterUI() {
+  $("#fStatus").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.v === F.status));
+  $("#fSlow").classList.toggle("on", F.slow); $("#tOnly").classList.toggle("on", S.only);
+  const cwds = [...new Set(blocks.map(b => b.cwd))];
+  $("#fCwd").innerHTML = `<option value="all">any directory</option>` + cwds.map(c => `<option${c === F.cwd ? " selected" : ""}>${esc(c)}</option>`).join("");
+}
+$("#fStatus").addEventListener("click", e => { const v = e.target.dataset.v; if (v) { F.status = v; syncFilterUI(); render(); } });
+$("#fSlow").onclick = () => { F.slow = !F.slow; syncFilterUI(); render(); };
+$("#fCwd").onchange = e => { F.cwd = e.target.value; render(); };
+
+/* ============================================================ list interactions */
+function selectBlock(id, scroll) {
+  selected = id;
+  list.querySelectorAll(".block.sel").forEach(x => x.classList.remove("sel"));
+  const el = list.querySelector(`.block[data-b="${id}"]`);
+  if (el) { el.classList.add("sel"); if (scroll) list.scrollTop = el.offsetTop - 4; }
+}
+function lineFilter(b) {
+  b.lf = b.lf || { q: "", ctx: 0, regex: true }; b.collapsed = false;
+  render();
+  const el = list.querySelector(`.block[data-b="${b.id}"]`); list.scrollTop = el.offsetTop - 4;
+  list.querySelector(`input[data-lf="${b.id}"]`)?.focus();
+}
+list.addEventListener("click", e => {
+  const t = e.target, bel = t.closest(".block"), b = bel && blocks.find(x => x.id === +bel.dataset.b);
+  if (t.closest("[data-showall]")) return clearFilters();
+  if (t.dataset.open) {
+    const [p, l, c] = t.dataset.open.split(":");
+    return toast(`opens <b>${c ? `vim "+call cursor(${l}, ${c})" ${p}` : `vim +${l} ${p}`}</b> in this pane (full-screen) · editor = "vim" in config.toml`);
+  }
+  if (t.dataset.url) return toast(`opens ${esc(t.dataset.url)} in your browser`);
+  if (t.closest("[data-expand]")) { b.fold = false; return render(); }
+  if (t.closest("[data-unfold]")) { b.collapsed = false; return render(); }
+  if (t.dataset.ctx) { b.lf.ctx = +t.dataset.ctx; return render(); }
+  if (t.closest("[data-lfclose]")) { b.lf = null; return render(); }
+  const act = t.dataset.act;
+  if (act === "fold") { b.collapsed = !b.collapsed; return render(); }
+  if (act === "lines") return lineFilter(b);
+  if (act === "copy") { navigator.clipboard?.writeText(b.lines.join("\n")); return toast("output copied"); }
+  const h = t.closest(".bhead");
+  if (h) { if (h.classList.contains("stuck")) list.scrollTop = bel.offsetTop - 4; selectBlock(b.id); }
+});
+let lfT;
+list.addEventListener("input", e => {
+  const id = e.target.dataset.lf; if (!id) return;
+  const b = blocks.find(x => x.id === +id); b.lf.q = e.target.value;
+  clearTimeout(lfT); lfT = setTimeout(render, 80);
+});
+
+/* the block a key acts on: selected → the one whose header is stuck → the last one with enough output */
+function currentBlock(minLines) {
+  const stuck = list.querySelector(".bhead.stuck")?.dataset.b;
+  return blocks.find(x => x.id === selected) || blocks.find(x => x.id === +stuck) || [...blocks].reverse().find(x => x.lines.length >= minLines);
+}
+function toggleAutoFold() { autoFold = !autoFold; blocks.forEach(b => b.fold = null); syncHeader(); render(); toast(`auto-fold long output: <b>${autoFold ? "on" : "off"}</b> for this pane`); }
+
+/* ---------- pane header: remembered-filter chip + auto-fold toggle ---------- */
+function syncHeader() {
+  $("#autoFold").textContent = `auto-fold ${autoFold ? "on" : "off"}`; $("#autoFold").classList.toggle("on", autoFold);
+  const parts = [F.status === "fail" && "✗ failed", F.status === "ok" && "✓ ok", F.slow && "slow", F.cwd !== "all" && F.cwd].filter(Boolean);
+  const hidden = blocks.filter(b => !passesFilter(b)).length, chip = $("#fchip");
+  chip.classList.toggle("show", !S.open && parts.length > 0);
+  chip.innerHTML = `⌕ ${esc(parts.join(" · "))} · ${hidden} hidden <span class="x" data-clear title="clear filters">✕</span>`;
+}
+$("#fchip").addEventListener("click", e => { if (e.target.dataset.clear) { e.stopPropagation(); clearFilters(); } else openFind(); });
+$("#autoFold").onclick = toggleAutoFold;
+
+/* ============================================================ search all panes (⌘⇧F) */
+// Other panes in other tabs (fake). In the app this searches every pane's scrollback on a background thread.
+const OTHER = [
+  { tab: "tblocked", pane: 2, cwd: "~/code/tblocked", title: "cargo watch -x check", blocks: [{ cmd: "cargo watch -x check", lines: [
+    "[Running 'cargo check']", "    Checking tblocked v0.1.0", "error[E0599]: no method named `reflow` found for struct `Grid`", "  --> src/term.rs:88:14",
+    "error: could not compile `tblocked` due to 1 previous error", "[Finished running. Exit status: 101]", "[Running 'cargo check']", "    Finished `dev` profile in 0.84s"] }] },
+  { tab: "api", pane: 1, cwd: "~/code/api", title: "docker logs -f web", blocks: [{ cmd: "docker logs -f web", lines: Array.from({ length: 60 }, (_, i) =>
+    i % 13 === 7 ? `web | 11:${String(10 + i).padStart(2, "0")}:02 GET /api/orders 502 upstream error (payments-svc)` : `web | 11:${String(10 + i).padStart(2, "0")}:02 GET /api/users 200 ${8 + i % 9}ms`) }] },
+  { tab: "api", pane: 2, cwd: "~/code/api", title: "psql orders_dev", blocks: [{ cmd: "psql orders_dev", lines: [
+    "orders_dev=# select status, count(*) from orders group by 1;", " status   | count", "----------+-------", " paid     |  1204", " pending  |    88", " error    |    17", "(3 rows)"] }] },
+  { tab: "web", pane: 1, cwd: "~/code/web", title: "npm run dev", blocks: [{ cmd: "npm run dev", lines: [
+    "  VITE v5.4.10  ready in 412 ms", "  ➜  Local:   http://localhost:5173/", "[vite] hmr update /src/App.tsx",
+    "[vite] Internal server error: Transform failed with 1 error:", "src/components/Chart.tsx:41:12: ERROR: Unexpected \"}\"", "[vite] hmr update /src/components/Chart.tsx"] }] },
+];
+const G = { q: "", cas: false, regex: false, items: [], on: 0 };
+function openGlobal() { $("#gsWrap").classList.add("show"); const i = $("#gq"); i.value = G.q || S.q || ""; G.q = i.value; i.focus(); i.select(); renderGlobal(); }
+function closeGlobal() { $("#gsWrap").classList.remove("show"); $("#in").focus(); }
+function renderGlobal() {
+  const re = buildRegex(G.q, G.cas, G.regex), res = $("#gres");
+  G.items = [];
+  if (!re) { res.innerHTML = `<div class="gs-more" style="padding:10px 14px">${re === undefined ? '<span class="err">invalid regex</span>' : "type to search every pane — scrollback, commands, titles and directories"}</div>`; $("#gcount").textContent = ""; return; }
+  const panesAll = [{ tab: "blocks", pane: 1, cwd, title: "zsh", here: true, blocks }, ...OTHER];
+  const mark = t => { re.lastIndex = 0; let out = "", last = 0, m, n = 0; while ((m = re.exec(t)) && n < 50) { if (!m[0]) { re.lastIndex++; continue; } out += esc(t.slice(last, m.index)) + `<mark>${esc(m[0])}</mark>`; last = m.index + m[0].length; n++; } return { html: out + esc(t.slice(last)), n }; };
+  let html = "", total = 0, paneHits = 0;
+  for (const p of panesAll) {
+    const hits = []; let count = 0;
+    const meta = mark(`${p.title} ${p.cwd}`).n;
+    p.blocks.forEach(b => {
+      const c = mark(b.cmd); if (c.n) { count += c.n; hits.push({ b, line: -1, html: c.html }); }
+      b.lines.forEach((l, i) => { const r = mark(l); if (r.n) { count += r.n; hits.push({ b, line: i, html: r.html }); } });
+    });
+    if (!count && !meta) continue;
+    paneHits++; total += count;
+    G.items.push({ p }); const pi = G.items.length - 1;
+    html += `<div class="gs-pane" data-k="${pi}"><span class="pn">${esc(p.tab)} · ${p.pane}</span><span class="tt">${mark(p.title).html}</span><span class="meta">${mark(p.cwd).html}</span>${p.here ? '<span class="here">this pane</span>' : ""}<span class="cnt">${count ? count + " match" + (count > 1 ? "es" : "") : "name/cwd match"}</span></div>`;
+    hits.slice(0, 4).forEach(h => { G.items.push({ p, h }); html += `<div class="gs-line" data-k="${G.items.length - 1}"><span class="c">${esc(h.b.cmd)}</span><span class="t">${h.html}</span></div>`; });
+    if (hits.length > 4) html += `<div class="gs-more">+${hits.length - 4} more lines in this pane</div>`;
+  }
+  res.innerHTML = html || `<div class="gs-more" style="padding:10px 14px">no matches in any pane</div>`;
+  $("#gcount").innerHTML = total || paneHits ? `<b>${total}</b> matches in ${paneHits} pane${paneHits > 1 ? "s" : ""}` : "";
+  G.on = Math.min(G.on, G.items.length - 1); markGlobal();
+}
+function markGlobal() { $("#gres").querySelectorAll(".on").forEach(x => x.classList.remove("on")); const el = $("#gres").querySelector(`[data-k="${G.on}"]`); if (el) { el.classList.add("on"); el.scrollIntoView({ block: "nearest" }); } }
+function chooseGlobal(k) {
+  const it = G.items[k]; if (!it) return;
+  if (!it.p.here) { closeGlobal(); return toast(`switches to tab <b>${esc(it.p.tab)}</b> · pane ${it.p.pane} (${esc(it.p.title)})${it.h ? " and scrolls to the match" : ""}`); }
+  closeGlobal();
+  S.q = G.q; S.cas = G.cas; S.regex = G.regex; $("#q").value = S.q;
+  $("#tCase").classList.toggle("on", S.cas); $("#tRegex").classList.toggle("on", S.regex);
+  openFind();
+  if (it.h) { const g = S.matches.findIndex(m => m.b === it.h.b.id && m.line === it.h.line); gotoMatch(Math.max(0, g)); }
+}
+let gT;
+$("#gq").addEventListener("input", e => { G.q = e.target.value; G.on = 0; clearTimeout(gT); gT = setTimeout(renderGlobal, 80); });
+$("#gq").addEventListener("keydown", e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); G.on = Math.max(0, Math.min(G.items.length - 1, G.on + (e.key === "ArrowDown" ? 1 : -1))); markGlobal(); }
+  if (e.key === "Enter") { e.preventDefault(); chooseGlobal(G.on); }
+});
+$("#gres").addEventListener("click", e => { const k = e.target.closest("[data-k]")?.dataset.k; if (k != null) chooseGlobal(+k); });
+$("#gsWrap").addEventListener("mousedown", e => { if (e.target.id === "gsWrap") closeGlobal(); });
+$("#gCase").onclick = () => { G.cas = !G.cas; $("#gCase").classList.toggle("on", G.cas); renderGlobal(); };
+$("#gRegex").onclick = () => { G.regex = !G.regex; $("#gRegex").classList.toggle("on", G.regex); renderGlobal(); };
+$("#openGlobal").onclick = openGlobal;
+
+/* ============================================================ input + keys */
+function run(cmd) {
+  const [c, ...a] = cmd.trim().split(/\s+/);
+  const now = new Date().toTimeString().slice(0, 5);
+  if (!c) return;
+  if (c === "clear") { blocks = []; render(false); return; }
+  let lines = [], exit = 0;
+  if (c === "seq") lines = Array.from({ length: Math.min(+a[0] || 10, 20000) }, (_, i) => String(i + 1));
+  else if (c === "echo") lines = [a.join(" ")];
+  else if (c === "false") exit = 1;
+  else if (c === "vim" || c === "nvim") { toast("vim would take over the whole pane (full-screen app)"); return; }
+  else { lines = [`zsh: command not found: ${c}`]; exit = 127; }
+  blocks.push(B(cmd, cwd, exit, Math.floor(Math.random() * 40) + 2, now, lines));
+  syncFilterUI(); render(false); list.scrollTop = list.scrollHeight;
+}
+$("#in").addEventListener("keydown", e => { if (e.key === "Enter") { run(e.target.value); e.target.value = ""; } });
+
+document.addEventListener("keydown", e => {
+  const meta = e.metaKey || e.ctrlKey;
+  if ($("#gsWrap").classList.contains("show")) { if (e.key === "Escape") closeGlobal(); return; }
+  if (meta && e.shiftKey && !e.altKey && e.code === "KeyF") { e.preventDefault(); return openGlobal(); }
+  if (meta && e.altKey && e.code === "KeyF") { e.preventDefault(); const b = currentBlock(20); return b && lineFilter(b); }
+  if (meta && e.code === "KeyF") { e.preventDefault(); return openFind(); }
+  if (meta && e.code === "Period") {
+    e.preventDefault();
+    if (e.shiftKey) return toggleAutoFold();
+    const b = currentBlock(1); if (!b) return;
+    if (canFold(b)) b.fold = !isFolded(b); else b.collapsed = !b.collapsed;
+    render();
+    const el = list.querySelector(`.block[data-b="${b.id}"]`); if (el && el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop - 4;
+    return;
+  }
+  if (meta && e.code === "KeyG") { e.preventDefault(); if (!S.open) openFind(); return gotoMatch(S.cur + (e.shiftKey ? -1 : 1)); }
+  if (meta && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    const vis = blocks.filter(isVisible); if (!vis.length) return;
+    const i = vis.findIndex(b => b.id === selected);
+    const j = e.key === "ArrowUp" ? (i < 0 ? vis.length - 1 : Math.max(0, i - 1)) : (i < 0 ? 0 : Math.min(vis.length - 1, i + 1));
+    return selectBlock(vis[j].id, true);
+  }
+  if (e.altKey && S.open && ["KeyC", "KeyR", "KeyL"].includes(e.code)) {
+    e.preventDefault();
+    return ({ KeyC: () => toggle("cas", "#tCase"), KeyR: () => toggle("regex", "#tRegex"), KeyL: () => toggle("only", "#tOnly") })[e.code]();
+  }
+  if (e.key === "Escape") {
+    const lf = document.activeElement?.dataset?.lf;
+    if (lf) { blocks.find(x => x.id === +lf).lf = null; render(); $("#in").focus(); return; }
+    if (S.open) return closeFind();
+    if (selected) { selected = null; render(); }
+  }
+});
+
+/* ============================================================ boot */
+$("#hcwd").textContent = cwd; $("#ccwd").textContent = cwd; $("#cgit").textContent = "⎇ main";
+syncFilterUI(); render(false);
+list.scrollTop = list.scrollHeight;
+$("#in").focus();
+</script>
+</body>
+</html>

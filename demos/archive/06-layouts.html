@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked — demo 06: layout templates</title>
+<style>
+  :root {
+    --win-bg: radial-gradient(at 12% 18%, #1e2a4a 0, transparent 55%), radial-gradient(at 88% 22%, #3b1f4a 0, transparent 50%),
+              radial-gradient(at 72% 96%, #1e2a4a 0, transparent 55%), #0b0d14;
+    --pane-bg: rgba(20,24,36,.6); --solid: rgba(22,26,38,.96); --hover: rgba(255,255,255,.05); --head-bg: rgba(255,255,255,.03);
+    --fg: #d7dae0; --fg-dim: #7f8696; --border: rgba(255,255,255,.1);
+    --accent: #7aa2f7; --accent-2: #bb9af7; --ok: #9ece6a; --err: #f7768e; --warn: #e0af68; --sel: rgba(122,162,247,.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; color: var(--fg); font: 13px/1.5 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  body { background: var(--win-bg); display: flex; flex-direction: column; overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  input, select { font: inherit; color: var(--fg); }
+  .dim { color: var(--fg-dim); } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); } .acc { color: var(--accent); } .acc2 { color: var(--accent-2); }
+  body.drag, body.drag * { user-select: none; }
+
+  /* ---------- titlebar + tabs ---------- */
+  .titlebar { position: relative; height: 36px; flex: none; display: flex; padding-left: 76px; border-bottom: 1px solid var(--border); background: rgba(20,24,36,.45); backdrop-filter: blur(16px); }
+  .lights { position: absolute; left: 14px; top: 12px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); }
+  .tabs { display: flex; min-width: 0; overflow-x: auto; }
+  .tab { display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--fg-dim); border-right: 1px solid var(--border); white-space: nowrap; cursor: pointer; }
+  .tab.on { color: var(--fg); background: var(--hover); box-shadow: inset 0 -2px 0 var(--accent); }
+  .tab .lt { font-size: 10px; color: var(--accent-2); }
+  .tab .x { opacity: 0; font-size: 11px; } .tab:hover .x { opacity: .7; }
+  .plus { position: relative; }
+  .plus > button { height: 100%; padding: 0 12px; color: var(--fg-dim); } .plus > button:hover { color: var(--fg); }
+  .menu { position: absolute; top: 34px; left: 0; z-index: 70; min-width: 260px; background: var(--solid); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.45); padding: 4px; display: none; }
+  .menu.show { display: block; }
+  .menu .mi { display: flex; justify-content: space-between; gap: 16px; padding: 4px 10px; border-radius: 5px; cursor: pointer; }
+  .menu .mi:hover { background: var(--sel); } .menu .k { color: var(--fg-dim); font-size: 11px; }
+  .menu .sep { height: 1px; background: var(--border); margin: 4px 6px; }
+  .menu .grp { font-size: 10px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: .06em; padding: 4px 10px 2px; }
+
+  /* ---------- main ---------- */
+  .main { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+  .workspace { flex: 1; display: flex; min-width: 0; }
+  .workspace > * { flex: 1; }
+  .split { display: flex; min-width: 0; min-height: 0; } .split.col { flex-direction: column; }
+  .div { flex: 0 0 8px; position: relative; cursor: col-resize; }
+  .split.col > .div { cursor: row-resize; }
+  .div::after { content: ""; position: absolute; border-radius: 2px; }
+  .split.row > .div::after { left: 3px; width: 2px; top: 10px; bottom: 10px; }
+  .split.col > .div::after { top: 3px; height: 2px; left: 10px; right: 10px; }
+  .div:hover::after { background: var(--accent); }
+  .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--pane-bg);
+    backdrop-filter: blur(18px) saturate(1.3); overflow: hidden; animation: pin .35s cubic-bezier(.2,.9,.25,1) both; }
+  @keyframes pin { from { opacity: 0; transform: scale(.97); } }
+  .pane.focus { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+  .ph { height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 11px; color: var(--fg-dim); background: var(--head-bg); border-bottom: 1px solid var(--border); }
+  .ph .n { min-width: 16px; text-align: center; background: var(--hover); border-radius: 4px; font-size: 10px; }
+  .pane.focus .ph .n { background: var(--accent); color: #111; }
+  .ph .t { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pb { flex: 1; padding: 8px 10px; overflow: hidden; white-space: pre; font-size: 12px; }
+  .pb .cmd::before { content: "❯ "; color: var(--accent); }
+  .wbig { font-size: 20px; font-weight: 600; }
+  .wbars { display: flex; gap: 3px; align-items: end; height: 28px; margin-top: 6px; } .wbars i { flex: 1; background: var(--accent); opacity: .7; border-radius: 2px 2px 0 0; }
+
+  /* ---------- side panel ---------- */
+  .side.hidden { display: none; }
+  .sclose { color: var(--fg-dim); padding: 0 6px; border-radius: 4px; } .sclose:hover { color: var(--fg); background: var(--hover); }
+  .menu .mhd { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 4px 10px; font-size: 10px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: .06em; }
+  .side { width: 360px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px;
+    background: rgba(10,12,20,.5); backdrop-filter: blur(14px); min-height: 0; }
+  .side h3 { margin: 0; font-size: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+  .shd { padding: 10px 12px 6px; display: flex; justify-content: space-between; align-items: center; }
+  .shd .hint { font-size: 11px; color: var(--fg-dim); }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 12px 10px; }
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 6px; cursor: pointer; background: rgba(255,255,255,.02); }
+  .card:hover { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .card.on { border-color: var(--accent); background: var(--sel); }
+  .card .nm { display: flex; justify-content: space-between; font-size: 12px; margin-top: 5px; } .card .nm .k { color: var(--fg-dim); font-size: 10px; }
+  .card .ds { font-size: 10px; color: var(--fg-dim); line-height: 1.35; }
+  .card.save { display: grid; place-content: center; text-align: center; color: var(--fg-dim); border-style: dashed; min-height: 110px; }
+  .card.save:hover { color: var(--fg); }
+  .thumb { height: 64px; display: flex; gap: 2px; }
+  .thumb .split { gap: 2px; } .thumb .split > * { min-width: 0; min-height: 0; }
+  .thumb .tp { flex: 1; border-radius: 3px; background: rgba(255,255,255,.07); border: 1px solid var(--border); display: grid; place-content: center; font-size: 10px; color: var(--fg-dim); overflow: hidden; }
+  .thumb .tp.term { color: var(--accent); } .thumb .tp.plugin { color: var(--accent-2); } .thumb .tp.widget { color: var(--ok); }
+  .detail { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+  .drow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .btn { border: 1px solid var(--border); border-radius: 6px; padding: 2px 10px; font-size: 12px; }
+  .btn:hover { border-color: var(--accent); } .btn.pri { background: var(--accent); color: #111; border-color: var(--accent); }
+  pre.toml { margin: 0; flex: 1; overflow: auto; padding: 8px 10px; border-radius: 6px; background: rgba(0,0,0,.25); font-size: 11px; line-height: 1.45; min-height: 80px; }
+  .toml .h { color: var(--accent); } .toml .k { color: var(--accent-2); } .toml .s { color: var(--ok); } .toml .c { color: var(--fg-dim); }
+  .savebox { display: none; gap: 6px; align-items: center; }
+  .savebox.show { display: flex; }
+  .savebox input { flex: 1; background: rgba(0,0,0,.25); border: 1px solid var(--accent); border-radius: 6px; padding: 2px 8px; outline: none; }
+  .startup { font-size: 11px; color: var(--fg-dim); display: flex; gap: 6px; align-items: center; }
+  select { font-size: 11px; background: rgba(0,0,0,.25); border: 1px solid var(--border); border-radius: 5px; }
+  .res { font-size: 11px; color: var(--fg-dim); }
+  @media (max-width: 960px) { .side { display: none; } }
+
+  /* ---------- palette ---------- */
+  .pal-wrap { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.3); display: none; justify-content: center; align-items: flex-start; padding-top: 80px; }
+  .pal-wrap.show { display: flex; }
+  .pal { width: min(560px, calc(100% - 32px)); background: var(--solid); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 70px rgba(0,0,0,.5); overflow: hidden; }
+  .pal input { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--border); padding: 10px 14px; outline: none; font-size: 14px; }
+  .pal .items { max-height: 340px; overflow-y: auto; padding: 4px; }
+  .pal .grp { font-size: 10px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px 2px; }
+  .pal .it { display: flex; justify-content: space-between; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+  .pal .it.on { background: var(--sel); } .pal .it .k { color: var(--fg-dim); font-size: 11px; }
+  .pal .it .src { color: var(--accent-2); font-size: 10px; margin-left: 8px; }
+
+  /* delete buttons, palette stages, undo toast */
+  .del { color: var(--fg-dim); padding: 0 4px; border-radius: 4px; font-size: 11px; opacity: 0; }
+  .menu .mi:hover .del, .card:hover .del { opacity: .8; }
+  .del:hover { color: var(--err); background: color-mix(in srgb, var(--err) 15%, transparent); opacity: 1 !important; }
+  .card { position: relative; } .card .del { position: absolute; top: 4px; right: 4px; background: var(--solid); }
+  .palbtn { margin-left: auto; padding: 0 14px; color: var(--fg-dim); font-size: 12px; } .palbtn:hover { color: var(--fg); }
+  .pal .stage { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: var(--fg-dim); border-bottom: 1px solid var(--border); }
+  .pal .stage b { color: var(--fg); font-weight: 500; }
+  .pal .it .hint { color: var(--fg-dim); font-size: 11px; margin-left: 10px; }
+  .pal .it.danger.on { background: color-mix(in srgb, var(--err) 18%, transparent); }
+  .pal .foot { border-top: 1px solid var(--border); padding: 5px 12px; font-size: 11px; color: var(--fg-dim); display: flex; gap: 14px; }
+  .toast button { color: var(--accent); text-decoration: underline; margin-left: 6px; }
+  .toast.show.has-btn { pointer-events: auto; }
+  .nolayouts { grid-column: 1 / -1; color: var(--fg-dim); font-size: 12px; padding: 8px 2px; }
+
+  .toast { position: fixed; z-index: 90; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--solid); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="titlebar">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="tabs" id="tabs"></div>
+  <div class="plus"><button id="plusBtn" title="New tab · click for layouts">＋ ▾</button><div class="menu" id="plusMenu"></div></div>
+  <button class="palbtn" id="sideBtn" title="Show/hide the layouts panel (demo ⌥L)">⊞ layouts <span class="acc2">⌥L</span></button>
+  <button class="palbtn" id="palBtn" style="margin-left:0" title="Command palette — ⌘⇧P in the app, ⌥P in this demo">⌕ palette <span class="acc2">⌥P</span></button>
+</div>
+
+<div class="main">
+  <div class="workspace" id="ws"></div>
+  <aside class="side">
+    <div class="shd"><h3>Layouts</h3><span class="hint">palette: ⌘⇧P (demo ⌥P) → “layout”</span><button class="sclose" id="sideClose" title="Close panel (Esc · ⌥L)">✕</button></div>
+    <div class="cards" id="cards"></div>
+    <div class="detail">
+      <div class="drow" id="actions"></div>
+      <div class="savebox" id="savebox"><input id="saveName" placeholder="name, e.g. review" spellcheck="false"><button class="btn pri" id="saveOk">save</button><button class="btn" id="saveCancel">✕</button></div>
+      <pre class="toml" id="toml"></pre>
+      <div class="startup">on launch open <select id="startup"></select></div>
+      <div class="res">Cost: opening a layout starts one shell per terminal pane (a few MB each, plus whatever <i>run</i> starts). Plugin and widget panes start only while their tab is visible.</div>
+    </div>
+  </aside>
+</div>
+
+<div class="pal-wrap" id="palWrap"><div class="pal"><div class="stage" id="palStage" hidden></div><input id="palQ" placeholder="type a command…" spellcheck="false" autocomplete="off"><div class="items" id="palItems"></div>
+  <div class="foot"><span>↑↓ move</span><span>↩ run</span><span id="palBack">esc close</span><span>fuzzy: “ldel” → Layout: delete…</span></div></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+function toast(m, ms = 2400) {
+  const t = $("#toast"); t.innerHTML = m; t.classList.add("show"); t.classList.toggle("has-btn", !!t.querySelector("button"));
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show", "has-btn"), ms);
+}
+
+/* ============================================================ templates (would come from config.toml) */
+const term = (title, run, cwd) => ({ type: "terminal", ...(title && { title }), ...(run && { run }), ...(cwd && { cwd }) });
+const TEMPLATES = {
+  dev: { desc: "shell + live checker + PRs", cwd: "inherit", key: "⌘⌥1",
+    root: { split: "row", sizes: [2, 1], panes: [term("shell"), { split: "col", sizes: [1, 1], panes: [term("check", "cargo watch -x check"), { type: "plugin", plugin: "gh-prs" }] }] } },
+  monitor: { desc: "system widgets, 2×2", cwd: "~", key: "⌘⌥2",
+    root: { split: "row", sizes: [1, 1], panes: [{ split: "col", sizes: [1, 1], panes: [{ type: "widget", widget: "cpu" }, { type: "widget", widget: "mem" }] },
+      { split: "col", sizes: [1, 1], panes: [{ type: "widget", widget: "net" }, { type: "widget", widget: "procs" }] }] } },
+  "api-debug": { desc: "logs + db + shell for the API", cwd: "~/code/api", key: "⌘⌥3",
+    root: { split: "col", sizes: [1, 1.4], panes: [{ split: "row", sizes: [1.3, 1], panes: [term("logs", "docker logs -f api"), term("db", "psql orders_dev")] }, term("shell")] } },
+  web: { desc: "dev server, shell, docker, clock", cwd: "~/code/web",
+    root: { split: "row", sizes: [1.2, 1.2, .8], panes: [term("server", "npm run dev"), term("shell"), { split: "col", sizes: [1.4, 1], panes: [{ type: "plugin", plugin: "docker" }, { type: "widget", widget: "clock" }] }] } },
+  focus: { desc: "one terminal, nothing else", cwd: "inherit", root: term("shell") },
+};
+let startup = "dev", selectedT = "dev";
+
+const ICON = { terminal: "›_", cpu: "◔", mem: "▤", net: "⇅", procs: "≡", clock: "◷", "gh-prs": "⇄", docker: "▣" };
+const FAKE = {
+  "cargo watch -x check": ["[Running 'cargo check']", "    Checking tblocked v0.1.0", "    Finished `dev` profile in 0.84s", "[Finished running. Exit status: 0]"],
+  "docker logs -f api": ["api | 11:02:14 GET /api/users 200 12ms", "api | 11:02:15 GET /api/orders 200 31ms", "api | 11:02:17 WARN slow query 812ms", "api | 11:02:19 GET /health 200 2ms"],
+  "psql orders_dev": ["psql (16.4)", "Type \"help\" for help.", "", "orders_dev=#"],
+  "npm run dev": ["  VITE v5.4.10  ready in 412 ms", "  ➜  Local:   http://localhost:5173/", "[vite] hmr update /src/App.tsx"],
+};
+
+/* ============================================================ tabs */
+let tabs = [], active = 0, focusId = null, pid = 0;
+function resolve(node, cwd) {          // template → live tree: give panes ids + concrete cwd
+  const n = clone(node);
+  const walk = x => { if (x.split) x.panes.forEach(walk); else { x.id = ++pid; x.cwd = x.cwd || cwd; } };
+  walk(n); return n;
+}
+const leaves = n => n.split ? n.panes.flatMap(leaves) : [n];
+const curCwd = () => { const t = tabs[active]; return t ? (leaves(t.root).find(p => p.id === focusId)?.cwd || t.cwd) : "~/code/tblocked"; };
+function openLayout(name, mode = "new-tab") {
+  const T = TEMPLATES[name], cwd = T.cwd === "inherit" ? curCwd() : T.cwd;
+  const tab = { name, cwd, layout: name, root: resolve(T.root, cwd) };
+  if (mode === "replace-tab" && tabs.length) tabs[active] = tab; else { tabs.push(tab); active = tabs.length - 1; }
+  focusId = leaves(tab.root)[0].id;
+  renderTabs(); renderWs();
+  toast(`opened layout <b>${esc(name)}</b> ${mode === "replace-tab" ? "in this tab" : "in a new tab"} · cwd ${esc(cwd)}`);
+}
+function newEmptyTab() { const cwd = curCwd(); tabs.push({ name: cwd.split("/").pop() || "~", cwd, root: resolve(term(), cwd) }); active = tabs.length - 1; focusId = leaves(tabs[active].root)[0].id; renderTabs(); renderWs(); }
+function renderTabs() {
+  $("#tabs").innerHTML = tabs.map((t, i) => `<div class="tab${i === active ? " on" : ""}" data-i="${i}">${esc(t.name)}${t.layout ? `<span class="lt">⊞</span>` : ""}<button class="x" data-x="${i}">✕</button></div>`).join("");
+}
+$("#tabs").addEventListener("click", e => {
+  if (e.target.dataset.x != null) { tabs.splice(+e.target.dataset.x, 1); if (!tabs.length) newEmptyTab(); active = Math.min(active, tabs.length - 1); focusId = leaves(tabs[active].root)[0].id; renderTabs(); renderWs(); return; }
+  const t = e.target.closest(".tab"); if (t) { active = +t.dataset.i; focusId = leaves(tabs[active].root)[0].id; renderTabs(); renderWs(); }
+});
+
+/* ============================================================ workspace (resizable) */
+function paneBody(p) {
+  if (p.type === "terminal") {
+    const out = p.run ? `<div class="cmd">${esc(p.run)}</div>${(FAKE[p.run] || ["…"]).map(l => `<div class="dim">${esc(l)}</div>`).join("")}` : "";
+    return `${out}${p.run ? "" : `<div class="cmd"><span style="opacity:.6">▍</span></div>`}`;
+  }
+  if (p.type === "widget") return `<div class="wbig">${{ cpu: "18%", mem: "9.4 GB", net: "↓ 412 KB/s", procs: "312 procs", clock: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }[p.widget]}</div>
+    <div class="wbars">${Array.from({ length: 12 }, () => `<i style="height:${15 + Math.random() * 85}%"></i>`).join("")}</div>`;
+  return `<div class="acc2">⬡ ${esc(p.plugin)}</div><div class="dim">plugin process starts when this tab is visible</div>`;
+}
+let num = 0;
+function build(n) {
+  if (!n.split) {
+    const el = document.createElement("div"); el.className = "pane" + (n.id === focusId ? " focus" : ""); el.style.animationDelay = (num * 45) + "ms";
+    const title = n.type === "terminal" ? (n.title || "zsh") : n.type === "widget" ? n.widget : n.plugin;
+    el.innerHTML = `<div class="ph"><span class="n">${++num}</span><span>${ICON[n.type === "terminal" ? "terminal" : n.widget || n.plugin] || "⬡"}</span><span class="t">${esc(title)}</span><span class="dim">${esc(n.cwd)}</span></div><div class="pb">${paneBody(n)}</div>`;
+    el.addEventListener("mousedown", () => { focusId = n.id; document.querySelectorAll(".pane.focus").forEach(x => x.classList.remove("focus")); el.classList.add("focus"); });
+    return el;
+  }
+  const d = document.createElement("div"); d.className = "split " + n.split;
+  n.panes.forEach((c, i) => { if (i) d.appendChild(divider(n, i - 1, d)); const el = build(c); el.style.flex = `${n.sizes[i]} 1 0px`; d.appendChild(el); });
+  return d;
+}
+function divider(n, i, box) {
+  const el = document.createElement("div"); el.className = "div"; const row = n.split === "row";
+  el.addEventListener("mousedown", e => {
+    e.preventDefault();
+    const kids = [...box.children].filter(c => !c.classList.contains("div")), a = kids[i], b = kids[i + 1];
+    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), tot = row ? ra.width + rb.width : ra.height + rb.height;
+    const s0 = row ? ra.width : ra.height, p0 = row ? e.clientX : e.clientY, sum = n.sizes[i] + n.sizes[i + 1];
+    document.body.classList.add("drag");
+    const mv = ev => { const px = Math.max(70, Math.min(tot - 70, s0 + (row ? ev.clientX : ev.clientY) - p0)); n.sizes[i] = sum * px / tot; n.sizes[i + 1] = sum - n.sizes[i];
+      a.style.flex = `${n.sizes[i]} 1 0px`; b.style.flex = `${n.sizes[i + 1]} 1 0px`; };
+    const up = () => { document.body.classList.remove("drag"); removeEventListener("mousemove", mv); removeEventListener("mouseup", up); };
+    addEventListener("mousemove", mv); addEventListener("mouseup", up);
+  });
+  return el;
+}
+function renderWs() { num = 0; $("#ws").replaceChildren(build(tabs[active].root)); }
+
+/* ============================================================ side panel: cards, toml, save */
+function thumb(n) {
+  if (!n.split) return `<div class="tp ${n.type}" style="flex:1">${ICON[n.type === "terminal" ? "terminal" : n.widget || n.plugin] || "⬡"}</div>`;
+  return `<div class="split ${n.split}" style="flex:1">${n.panes.map((c, i) => `<div style="flex:${n.sizes?.[i] ?? 1} 1 0px;display:flex">${thumb(c)}</div>`).join("")}</div>`;
+}
+function renderCards() {
+  if (!TEMPLATES[selectedT]) selectedT = Object.keys(TEMPLATES)[0] || null;
+  $("#cards").innerHTML = (Object.entries(TEMPLATES).map(([k, t]) => `<div class="card${k === selectedT ? " on" : ""}" data-t="${esc(k)}"><button class="del" data-del="${esc(k)}" title="delete layout">✕</button><div class="thumb">${thumb(t.root)}</div>
+    <div class="nm"><span>${esc(k)}${k === startup ? ' <span class="acc2" title="startup layout">★</span>' : ""}</span><span class="k">${t.key || ""}</span></div><div class="ds">${esc(t.desc)}</div></div>`).join("")
+    || `<div class="nolayouts">no layouts left — save a tab, or undo the last delete</div>`)
+    + `<div class="card save" id="saveCard">＋<br>save current tab<br>as layout</div>`;
+  if (!selectedT) { $("#startup").innerHTML = `<option value="">nothing (one terminal)</option>`; $("#actions").innerHTML = ""; $("#toml").innerHTML = ""; return; }
+  $("#startup").innerHTML = `<option value="">nothing (one terminal)</option>` + Object.keys(TEMPLATES).map(k => `<option${k === startup ? " selected" : ""}>${esc(k)}</option>`).join("");
+  $("#actions").innerHTML = `<button class="btn pri" data-a="new">open in new tab</button><button class="btn" data-a="replace">replace current tab</button><span class="dim" style="font-size:11px">${esc(selectedT)}</span>`;
+  $("#toml").innerHTML = hlToml(toToml(selectedT, TEMPLATES[selectedT]));
+}
+$("#cards").addEventListener("click", e => {
+  if (e.target.dataset.del) return deleteLayout(e.target.dataset.del);
+  if (e.target.closest("#saveCard")) return startSave();
+  const c = e.target.closest("[data-t]"); if (c) { selectedT = c.dataset.t; renderCards(); }
+});
+$("#cards").addEventListener("dblclick", e => { const c = e.target.closest("[data-t]"); if (c) openLayout(c.dataset.t); });
+$("#actions").addEventListener("click", e => { const a = e.target.dataset.a; if (a) openLayout(selectedT, a === "new" ? "new-tab" : "replace-tab"); });
+function setStartup(k) { startup = k; renderCards(); toast(startup ? `tblocked will open <b>${esc(startup)}</b> on launch` : "launch opens a single terminal"); }
+$("#startup").onchange = e => setStartup(e.target.value);
+
+/* ---------- delete with undo (no confirm dialog) ---------- */
+let undoBuf = null;
+function deleteLayout(name) {
+  if (!TEMPLATES[name]) return;
+  undoBuf = { name, t: TEMPLATES[name], idx: Object.keys(TEMPLATES).indexOf(name), wasStartup: startup === name };
+  delete TEMPLATES[name];
+  if (startup === name) startup = "";
+  tabs.forEach(tb => { if (tb.layout === name) tb.layout = null; });   // open tabs keep their panes, they just lose the ⊞ badge
+  renderTabs(); renderCards(); renderPlus();
+  toast(`deleted layout <b>${esc(name)}</b> from config.toml${undoBuf.wasStartup ? " · startup reset to one terminal" : ""}<button id="undoBtn">undo</button>`, 6000);
+  $("#undoBtn").onclick = undoDelete;
+}
+function undoDelete() {
+  if (!undoBuf) return;
+  const { name, t, idx, wasStartup } = undoBuf, entries = Object.entries(TEMPLATES);
+  entries.splice(idx, 0, [name, t]);
+  Object.keys(TEMPLATES).forEach(k => delete TEMPLATES[k]); entries.forEach(([k, v]) => TEMPLATES[k] = v);
+  if (wasStartup) startup = name;
+  selectedT = name; undoBuf = null; renderCards(); renderPlus();
+  toast(`restored layout <b>${esc(name)}</b>`);
+}
+
+function toToml(name, t) {
+  const r = x => Math.round(x * 100) / 100, q = s => `"${String(s).replace(/"/g, '\\"')}"`;
+  const L = [`[layouts.${name}]`, `description = ${q(t.desc)}`, `cwd = ${q(t.cwd)}${t.cwd === "inherit" ? "          # cwd of the pane you open it from" : ""}`,
+    `open_in = "new-tab"         # new-tab | replace-tab`];
+  if (t.key) L.push(`key = ${q(t.key)}`);
+  if (name === startup) L.splice(1, 0, `# this is the startup layout:  startup_layout = "${name}"  in [general]`);
+  const walk = (n, path, arr) => {
+    L.push("", arr ? `[[${path}]]` : `[${path}]`);
+    if (n.split) { L.push(`split = "${n.split}"              # row = side by side, col = stacked`, `sizes = [${n.sizes.map(r).join(", ")}]`); n.panes.forEach(c => walk(c, path + ".panes", true)); }
+    else { L.push(`type = "${n.type}"`); ["title", "run", "widget", "plugin"].forEach(k => n[k] && L.push(`${k} = ${q(n[k])}`)); if (n.cwd && n.cwd !== t.cwd) L.push(`cwd = ${q(n.cwd)}`); }
+  };
+  walk(t.root, `layouts.${name}.root`, false);
+  return L.join("\n");
+}
+function hlToml(s) {
+  return s.split("\n").map(l => {
+    const ci = l.search(/\s#|^#/), code = ci >= 0 ? l.slice(0, ci) : l, com = ci >= 0 ? l.slice(ci) : "";
+    let h = esc(code).replace(/("[^"]*")/g, '<span class="s">$1</span>');
+    h = /^\[/.test(code) ? `<span class="h">${h}</span>` : h.replace(/^(\s*\w+)(\s*=)/, '<span class="k">$1</span>$2');
+    return h + (com ? `<span class="c">${esc(com)}</span>` : "");
+  }).join("\n");
+}
+
+function startSave() { $("#savebox").classList.add("show"); const i = $("#saveName"); i.value = ""; i.focus(); }
+function doSave() {
+  const name = $("#saveName").value.trim().toLowerCase().replace(/[^\w-]+/g, "-");
+  if (!name) return;
+  const t = tabs[active], strip = n => n.split ? { split: n.split, sizes: n.sizes.map(x => Math.round(x * 100) / 100), panes: n.panes.map(strip) }
+    : Object.fromEntries(Object.entries(n).filter(([k, v]) => k !== "id" && !(k === "cwd" && v === t.cwd)));
+  TEMPLATES[name] = { desc: `saved from tab “${t.name}”`, cwd: t.cwd, root: strip(t.root) };
+  selectedT = name; $("#savebox").classList.remove("show"); renderCards();
+  toast(`saved layout <b>${esc(name)}</b> (current split sizes included) → config.toml`);
+}
+$("#saveOk").onclick = doSave; $("#saveCancel").onclick = () => $("#savebox").classList.remove("show");
+$("#saveName").addEventListener("keydown", e => { if (e.key === "Enter") doSave(); if (e.key === "Escape") $("#savebox").classList.remove("show"); });
+
+/* ============================================================ "+" menu */
+function renderPlus() {
+  $("#plusMenu").innerHTML = `<div class="mhd"><span>tabs &amp; layouts</span><button class="sclose" data-close title="Close (Esc)">✕</button></div><div class="mi" data-new><span>New tab</span><span class="k">⌘T</span></div><div class="sep"></div><div class="grp">open layout</div>`
+    + (Object.entries(TEMPLATES).map(([k, t]) => `<div class="mi" data-open="${esc(k)}"><span>⊞ ${esc(k)}</span><span class="k">${t.key || ""} <button class="del" data-del="${esc(k)}" title="delete layout">✕</button></span></div>`).join("")
+       || `<div class="mi" style="cursor:default"><span class="dim">no layouts</span></div>`)
+    + `<div class="sep"></div><div class="mi" data-save><span>Save this tab as layout…</span></div>`;
+}
+$("#plusBtn").onclick = e => { e.stopPropagation(); renderPlus(); $("#plusMenu").classList.toggle("show"); };
+$("#plusMenu").addEventListener("click", e => {
+  if (e.target.dataset.close != null) { closePlus(); return; }
+  if (e.target.dataset.del) { e.stopPropagation(); deleteLayout(e.target.dataset.del); return; }   // menu stays open
+  const m = e.target.closest(".mi"); if (!m || (!m.dataset.open && m.dataset.new == null && m.dataset.save == null)) return; $("#plusMenu").classList.remove("show");
+  if (m.dataset.new != null) newEmptyTab(); else if (m.dataset.open) openLayout(m.dataset.open); else if (m.dataset.save != null) startSave();
+});
+const closePlus = () => $("#plusMenu").classList.remove("show");
+document.addEventListener("click", closePlus);
+/* layouts panel: closable, reopen from the title bar, palette or ⌥L */
+const toggleSide = force => { const sd = $(".side"); sd.classList.toggle("hidden", force === undefined ? !sd.classList.contains("hidden") : !force); };
+$("#sideClose").onclick = () => toggleSide(false);
+$("#sideBtn").onclick = () => toggleSide();
+/* Esc closes ONLY the topmost active layer — one layer per press.
+   Capture phase + stopImmediatePropagation so no other Esc handler sees the same keypress. */
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  const layers = [
+    [() => $("#palWrap").classList.contains("show"), () => palStage ? palBack() : closePal()],   // palette (a 2nd step goes back first)
+    [() => $("#plusMenu").classList.contains("show"), closePlus],                                // ＋ ▾ menu
+    [() => $("#savebox").classList.contains("show"), () => $("#savebox").classList.remove("show")],
+    [() => !$(".side").classList.contains("hidden"), () => toggleSide(false)],                   // layouts panel / drawer
+  ];
+  const top = layers.find(([isOpen]) => isOpen());
+  if (top) { e.preventDefault(); e.stopImmediatePropagation(); top[1](); }
+}, true);
+
+/* ============================================================ command palette (⌘⇧P — ⌥P in this demo) */
+// A command either runs directly, or has `pick` → a second step listing choices (like plugin entries with an argument).
+let palSel = 0, palList = [], palStage = null;
+const demoKey = k => k ? `${k}  (demo ⌥${k.slice(-1)})` : "";
+const layoutItems = (fn, danger) => Object.entries(TEMPLATES).map(([k, t]) => ({ label: k, hint: t.desc + (k === startup ? " · ★ startup" : ""), danger, run: () => fn(k) }));
+function palCommands() {
+  return [
+    ...Object.entries(TEMPLATES).map(([k, t]) => ({ grp: "layouts", label: `Layout: open ${k}`, key: demoKey(t.key), run: () => openLayout(k) })),
+    { grp: "layouts", label: "Layout: open in this tab…", pick: () => ({ title: "Replace this tab with which layout?", items: layoutItems(k => openLayout(k, "replace-tab")) }) },
+    { grp: "layouts", label: "Layout: save current tab as layout…", run: startSave },
+    { grp: "layouts", label: "Layout: delete…", pick: () => ({ title: "Delete which layout? (you can undo)", items: layoutItems(deleteLayout, true) }) },
+    { grp: "layouts", label: "Layout: set startup layout…", pick: () => ({ title: "Open which layout on launch?", items: [{ label: "nothing", hint: "one terminal", run: () => setStartup("") }, ...layoutItems(setStartup)] }) },
+    ...(undoBuf ? [{ grp: "layouts", label: `Layout: undo delete (${undoBuf.name})`, run: undoDelete }] : []),
+    { grp: "layouts", label: "Layouts: show/hide panel", key: "demo ⌥L", run: () => toggleSide() },
+    { grp: "tblocked", label: "New tab", key: "⌘T", run: newEmptyTab },
+    { grp: "tblocked", label: "Close tab", key: "⌘W", run: () => { tabs.splice(active, 1); if (!tabs.length) newEmptyTab(); active = Math.min(active, tabs.length - 1); focusId = leaves(tabs[active].root)[0].id; renderTabs(); renderWs(); } },
+    { grp: "tblocked", label: "Go to tab…", pick: () => ({ title: "Which tab?", items: tabs.map((t, i) => ({ label: `${i + 1}  ${t.name}`, hint: t.cwd, run: () => { active = i; focusId = leaves(t.root)[0].id; renderTabs(); renderWs(); } })) }) },
+    { grp: "tblocked", label: "Search all panes", key: "⌘⇧F", run: () => toast("search all panes → see demo 05") },
+    { grp: "tblocked", label: "Toggle auto-fold", key: "⇧⌘.", run: () => toast("auto-fold → see demo 05") },
+    { grp: "tblocked", label: "Theme: switch preset…", pick: () => ({ title: "Theme preset", items: ["glass night", "aurora", "sunset", "paper", "ember"].map(n => ({ label: n, run: () => toast(`theme → ${n} (see demo 02/03)`) })) }) },
+    { grp: "docker", src: true, label: "Docker: restart container…", pick: () => ({ title: "Restart which container? (choices come from the docker plugin)", items: ["web", "api", "postgres", "redis"].map(c => ({ label: c, hint: c === "redis" ? "exited" : "running", run: () => toast(`docker plugin → restart ${c}`) })) }) },
+    { grp: "gh-prs", src: true, label: "PRs: open in browser…", pick: () => ({ title: "Which PR?", items: [["#131", "Resizable split panes"], ["#129", "Plugin host over stdio"], ["#126", "Glass theme tokens"]].map(([n, t]) => ({ label: `${n} ${t}`, run: () => toast(`would open PR ${n}`) })) }) },
+  ];
+}
+// ranked fuzzy match: substring > letters at word starts > consecutive letters > scattered; -1 = no match
+function score(q, s) {
+  q = q.toLowerCase(); s = s.toLowerCase(); if (!q) return 0;
+  const sub = s.indexOf(q); if (sub >= 0) return 1000 - sub;
+  let i = 0, sc = 0, prev = -2;
+  for (let j = 0; j < s.length && i < q.length; j++) if (s[j] === q[i]) { sc += (j === 0 || /[\s:\-]/.test(s[j - 1])) ? 10 : j === prev + 1 ? 5 : 1; prev = j; i++; }
+  return i === q.length ? sc : -1;
+}
+function renderPal() {
+  const q = $("#palQ").value, src = palStage ? palStage.items : palCommands();
+  palList = q ? src.map(c => [score(q, c.label), c]).filter(x => x[0] >= 0).sort((a, b) => b[0] - a[0]).map(x => x[1]) : src; palSel = Math.min(palSel, Math.max(0, palList.length - 1));
+  $("#palStage").hidden = !palStage;
+  if (palStage) $("#palStage").innerHTML = `<span>‹</span><b>${esc(palStage.title)}</b><span style="margin-left:auto">⌫ back</span>`;
+  $("#palBack").textContent = palStage ? "esc / ⌫ back" : "esc close";
+  $("#palQ").placeholder = palStage ? "filter…" : "type a command…";
+  let g = null, h = "";
+  palList.forEach((c, i) => {
+    if (!palStage && !q && c.grp !== g) { g = c.grp; h += `<div class="grp">${esc(g)}</div>`; }
+    h += `<div class="it${i === palSel ? " on" : ""}${c.danger ? " danger" : ""}" data-i="${i}"><span>${c.danger ? '<span class="err">✕ </span>' : ""}${esc(c.label)}${c.pick ? " …" : ""}${c.src ? `<span class="src">plugin</span>` : q && !palStage ? `<span class="src" style="color:var(--fg-dim)">${esc(c.grp)}</span>` : ""}${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</span><span class="k">${esc(c.key || "")}</span></div>`;
+  });
+  $("#palItems").innerHTML = h || `<div class="grp">${palStage && !palStage.items.length ? "nothing to choose" : "no matches"}</div>`;
+  $("#palItems").querySelector(".on")?.scrollIntoView({ block: "nearest" });
+}
+function openPal() { closePlus(); palStage = null; $("#palWrap").classList.add("show"); $("#palQ").value = ""; palSel = 0; renderPal(); $("#palQ").focus(); }
+const closePal = () => { palStage = null; $("#palWrap").classList.remove("show"); };
+function runPal(i) {
+  const c = palList[i]; if (!c) return;
+  if (c.pick) { palStage = c.pick(); $("#palQ").value = ""; palSel = 0; renderPal(); return; }
+  closePal(); c.run();
+}
+function palBack() { palStage = null; $("#palQ").value = ""; palSel = 0; renderPal(); }
+$("#palQ").addEventListener("input", () => { palSel = 0; renderPal(); });
+$("#palQ").addEventListener("keydown", e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); palSel = Math.max(0, Math.min(palList.length - 1, palSel + (e.key === "ArrowDown" ? 1 : -1))); renderPal(); }
+  else if (e.key === "Enter") { e.preventDefault(); runPal(palSel); }
+  else if (e.key === "Escape") { e.preventDefault(); palStage ? palBack() : closePal(); }
+  else if (e.key === "Backspace" && palStage && !e.target.value) { e.preventDefault(); palBack(); }
+});
+$("#palItems").addEventListener("click", e => { const it = e.target.closest("[data-i]"); if (it) runPal(+it.dataset.i); });
+$("#palItems").addEventListener("mousemove", e => { const it = e.target.closest("[data-i]"); if (it && +it.dataset.i !== palSel) { palSel = +it.dataset.i; renderPal(); } });
+$("#palWrap").addEventListener("mousedown", e => { if (e.target.id === "palWrap") closePal(); });
+$("#palBtn").onclick = openPal;
+
+// Real app: ⌘⇧P and ⌘⌥1…  The browser grabs some ⌘ combos, so the demo also accepts ⌥P and ⌥1…
+document.addEventListener("keydown", e => {
+  const meta = e.metaKey || e.ctrlKey;
+  if ((meta && e.shiftKey && e.code === "KeyP") || (e.altKey && !meta && e.code === "KeyP")) { e.preventDefault(); return $("#palWrap").classList.contains("show") ? closePal() : openPal(); }
+  if (e.altKey && !meta && e.code === "KeyL") { e.preventDefault(); return toggleSide(); }
+  if (e.altKey && /^Digit[1-9]$/.test(e.code) && !$("#palWrap").classList.contains("show")) {
+    const k = Object.entries(TEMPLATES).find(([, t]) => t.key === "⌘⌥" + e.code.slice(5));
+    if (k) { e.preventDefault(); openLayout(k[0]); }
+  }
+}, true);
+
+/* ============================================================ boot: launch opens the startup layout */
+openLayout(startup);
+renderCards();
+setTimeout(() => toast(`launched with startup layout <b>${startup}</b> · <b>⌥P</b> opens the palette (⌘⇧P in the app) · ＋▾ for layouts`, 4000), 600);
+</script>
+</body>
+</html>

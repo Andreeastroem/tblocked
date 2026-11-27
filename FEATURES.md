@@ -1,0 +1,293 @@
+# tblocked — feature spec
+
+A personal, native terminal emulator written in Rust: block-based like Warp, with Wave-style widgets and panes, and lean on resources.
+This file is the **source of truth for what to build** (rules and decisions). **`demos/07-tblocked.html`** is the reference for how it all looks and interacts. Turn on **§** in its rail to see which section each region implements. Where this spec and the demo disagree, the spec wins. (`demos/archive/` holds the earlier topic demos.)
+
+**Status markers**
+- ✅ **decided**: the user explicitly chose this.
+- ☑️ **accepted**: shown in a demo; the user reviewed it and raised no objection. Treat it as the plan, but confirm if it shapes the architecture.
+- 🟡 **proposed**: shown in a demo the user has not reviewed yet, or Claude's interpretation awaiting confirmation.
+- ❓ **open**: not decided; ask the user.
+- ❌ **rejected / out of scope**.
+
+---
+
+## 1. Principles
+- ❌ **No built-in AI**, of any kind.
+- ✅ **Hosts the user's real shell (zsh)** through a PTY. Shell integration (OSC 133 prompt/command marks, OSC 7 cwd) finds where each block starts and ends.
+- ✅ **Extensible through plugins written by agents.** The plugin API must be easy for an agent to get right (§8).
+- ✅ **UX conventions follow Wave Terminal**, then iTerm2 and Warp.
+- ✅ **Lean on RAM, CPU and GPU**: a hard requirement (§11). Any feature that would noticeably raise usage gets flagged before it is built.
+- ✅ **Native only.** No Electron or webview anywhere, including in plugins.
+
+## 2. Tabs, panes, layout (demos 02, 06)
+- ✅ Everything is a pane in a split tree per tab: terminals, built-in widgets and plugin widgets.
+- ✅ Panes are resizable by dragging the gaps. ☑️ Double-click a gap to make both sides equal.
+- ☑️ Splitting in the same direction as the parent adds a sibling instead of nesting. Closing a pane flattens any nesting left behind.
+- ✅ **Closing a pane gives its space back to the pane it was split from**, so split-then-close restores the exact previous sizes. If that pane is gone, the space goes to the neighbour before it, else the one after. The other panes keep their sizes.
+- ☑️ Pane header: number (used by ⌃⇧N), icon, title, magnify button, close button.
+- ☑️ The **rail** is the slim vertical strip on the right edge of the window (demos 02, 03):
+  - Its top part opens a terminal, a built-in widget or a plugin widget as a new pane, split along the focused pane's longer side. Installed widget plugins get their own "plugins" section.
+  - ✅ Its bottom part holds the **drawer toggles**: **layouts** (above) and **theme**. Both drawers slide in from the right, work the same way, and only one is open at a time (§14).
+- ✅ **Magnify:** the pane animates (~340ms, ease-out) from its slot into a modal above the other panes, which are dimmed and blurred. Toggle it with ⌘⇧↩ (iTerm2) or ⌘M (Wave), or by double-clicking the pane header. Esc or a click outside restores it. ☑️ While magnified, the pane's old slot shows a dashed outline.
+- New splits and new tabs start in the focused pane's cwd.
+- ✅ **One plugin per pane.** Several panes open at once through **layout templates** (§10).
+
+## 3. Blocks (demos 01, 02, 05)
+- ☑️ Each command plus its output forms one block. The header shows the exit status, duration, cwd, start time and line count. Failed blocks get a red left edge.
+- ☑️ Block actions: copy output, copy command, re-run, fold, filter lines, plus actions added by plugins (§8).
+- ☑️ **Block selection:** ⌘↑ / ⌘↓ jump between visible blocks. With a block selected: ↑↓ move, ↩ re-runs, Space folds, ⌘C copies the output, Esc returns to the input.
+- ☑️ ⌘K clears all blocks in the pane.
+- ☑️ **Sticky headers:** while you scroll through a long block, its header stays pinned at the top of the pane. It shows the status, duration, cwd, the command and `line N / total`. Clicking it jumps to the start of the block.
+- ✅ **Long-output folding**, easy to toggle:
+  - **⌘.** folds/unfolds the current block (the selected one, else the one whose header is pinned at the top).
+  - **⇧⌘.** turns auto-fold on or off for the pane; the pane header has a matching button.
+  - Auto-fold is on by default. Outputs over a threshold (demo: 300 lines ❓ final default) show only the first 12 and last 8 lines, with a "··· N lines folded · show all" row.
+  - Search still finds matches in the folded part, shows how many are hidden, and unfolds when you jump to one.
+- ✅ **Full-screen apps** (alternate screen: vim, htop, less…) take over the whole pane. When the app exits, its command stays in the history as a block.
+- ✅ **Open in editor defaults to vim** (`editor = "vim"`). Clicking a `path:line:col` link runs `vim "+call cursor(line, col)" path` full-screen in the current pane.
+- ☑️ Paths (`file:line:col`) and URLs in output are clickable. This comes from the decoration engine (§8.4).
+
+## 4. Search & filtering (demo 05)
+- ☑️ **Search in the pane (⌘F):**
+  - Searches all blocks, with highlights and a count ("3 / 37 in 3 blocks").
+  - ↩ / ⇧↩ or ⌘G / ⇧⌘G move between matches; Esc closes.
+  - Toggles: match case ⌥C, regex ⌥R, scope (all / commands / output), and "only matching blocks" ⌥L, which collapses the other blocks into a "··· N blocks hidden" row.
+- ☑️ **Block filters** (in the search bar): status (all / failed / ok), slow (> 1s) and directory. They combine with search. Hidden blocks collapse into a clickable "··· N blocks hidden by filter" row.
+- ✅ **Filters are remembered per pane** after the search bar closes. A chip in the pane header shows the active filters ("⌕ ✗ failed · 8 hidden"): click it to edit, ✕ to clear. The last search text is kept for the next ⌘F.
+- ✅ **Search all panes (⌘⇧F):** an overlay over every pane in every tab.
+  - Results are grouped by pane: tab and pane number, title, cwd, match count, and the first few matching lines.
+  - Pane titles, cwds and commands count as matches, so it doubles as a "find the right pane" tool.
+  - ↑↓ ↩ switches to that pane and jumps to the match.
+- ☑️ **Filter lines in one block (⌥⌘F**, or "filter lines" on the block): shows only the matching lines (text or regex), with line numbers and context of ±0, ±2 or ±5 lines; gaps show as "··· N lines".
+- ☑️ **Scrollbar markers:** ticks next to the scrollbar for block starts (red for failed blocks) and search matches. Click a tick to jump.
+
+## 5. Input editor (demos 01, 02)
+- ☑️ The input is **our own text editor**, pinned to the bottom of the pane. It is not zsh's line editor. On ↩ the command text goes to the shell. (See the HANDOVER risks: what happens to keystrokes while a command is running, and tab completion.)
+- ☑️ macOS text editing: ⌥⌫ / ⌥⌦ delete a word · ⌘⌫ / ⌘⌦ delete to line start / end · ⌥← → jump a word · ⌘← → go to line start / end · ⇧ + any movement selects · ⌘Z / ⇧⌘Z undo / redo.
+- ☑️ ⇧↩ inserts a newline (multi-line commands) · ↩ runs.
+- ☑️ fish-style **ghost suggestion** from history. Accept it with → at the end of the line, or with Tab.
+- ☑️ ↑ / ↓ browse history only when the caret is on the first or last line.
+- ☑️ Ctrl+C clears the input, or interrupts the running block (SIGINT).
+- ☑️ **Context chips** above the input: cwd and git branch (built in), plus plugin chips (§8.4).
+- ✅ The `❯` prompt symbol blinks like a cursor while the input is focused, stays solid while you type, and is dimmed when the input isn't focused.
+
+## 6. Widgets (demos 02, 03)
+- ✅ Widgets are panes.
+- ☑️ Built-in widgets: CPU (sparkline + per-core bars), memory, network (down/up), processes, git (follows the last-focused terminal's cwd), clock.
+- ✅ **Graphs show values on hover:** a dashed crosshair, a dot on each series, and a tooltip with the time ("12s ago", or an x label the plugin provides) plus each series' value and unit. Bars and per-core columns also show their value on hover. This applies to built-in and plugin graphs alike.
+
+## 7. Themes & config (demos 02, 03)
+- ✅ Easy theming with **transparency, glass (backdrop blur) and gradients**.
+- ☑️ A theme is about 10 values; every other color (dim text, borders, hover, selection) is derived from them:
+  - **Background:** `solid | linear | mesh`, with 3 colors and an angle.
+  - **Pane:** tint, opacity, blur, border strength, corner radius.
+  - **Text:** foreground, accent, secondary accent.
+- ✅ **Ghost suggestion text** = the foreground at `suggestion_opacity` (default 0.45).
+- ☑️ A live **theme editor** (⌘,) writes `config.toml`. Presets: glass night (default), aurora, sunset, paper, ember.
+- ☑️ Config lives at `~/.config/tblocked/config.toml` (TOML, hot-reloaded). A plugin's own config is in its `plugin.toml`.
+
+Example (from demo 02/03):
+```toml
+[theme]
+name = "glass night"
+foreground = "#d7dae0"
+accent = "#7aa2f7"
+accent_secondary = "#bb9af7"
+suggestion_opacity = 0.45
+
+[theme.background]
+kind = "mesh"            # solid | linear | mesh
+colors = ["#0b0d14", "#1e2a4a", "#3b1f4a"]
+angle = 135
+
+[theme.pane]
+tint = "#141824"
+opacity = 0.55
+blur = 18
+border = 0.10
+radius = 10
+```
+
+## 8. Plugins (demos 03, 04)
+✅ **Plugins are separate processes** that exchange **newline-delimited JSON over stdin/stdout** (stderr is for logs), each described by a `plugin.toml` manifest. The reasons:
+- Agents can write them in any language (Python, TypeScript, bash + jq).
+- They can be tested by running them.
+- There is no SDK or ABI to build against.
+- A crashing plugin cannot take the terminal down.
+
+Alternatives considered and rejected for now:
+- WASM components: typed and sandboxed, but the toolchain is fiddly for agents.
+- Embedded Lua: simple, but less isolated and has no rich UI of its own.
+
+### 8.1 Kinds
+- ☑️ `widget`: lives in a pane, and is long-running while visible.
+- ☑️ `block-action`: adds a button to matching blocks (`when = "output_is_json" | "exit_nonzero" | "always"`). It runs once per click and renders its result under the block (example: `json-table` → "as table").
+
+### 8.2 Protocol (version 1)
+- ☑️ Handshake: the host sends `init {protocol, pane{cols,rows}, theme{dark}, config}`; the plugin replies `hello {protocol}`.
+- ☑️ Plugin → host: `render {view, target?: "pane"|"block"}`, `notify {text}`, `run {command}`, `open_url {url}`, `log {level,msg}`.
+- ☑️ Host → plugin: `event {event:"click", target, data}`, `context {cwd, git{branch}}`, `invoke {action, block{command, output, exit}}`, `resize {pane}`.
+- ☑️ **View nodes**, drawn natively by the host in the current theme:
+  - layout and text: `col`, `row` `{children, gap?}`; `text {value, tone?, size?}`; `stat {label, value, unit?, tone?}`
+  - data: `bar {value, max, label?, tone?}`; `sparkline {series[{name, values, tone?}], unit?, step?, x?, max?}` (hover per §6)
+  - collections: `table {columns, rows[[cell]], actions?[{id,label}]}`, where a cell is a string or `{text, tone}`; `list {items[{id?, title, subtitle?, badge?}]}`
+  - misc: `badge`, `button {id, label}`, `divider`
+- ☑️ **Tones only, never raw colors:** `dim accent accent2 ok warn err`. Every plugin matches every theme.
+
+### 8.3 Manifest, permissions, lifecycle
+- ☑️ `plugin.toml` holds name, version, kind, title, icon, description, `command = [...]`, `protocol = 1` and `restart = "never"|"on-failure"|"always"`, plus `[permissions]`, `[block_action]`, `[config]` and contribution sections (§8.4).
+- ☑️ **Permissions** (anything not declared is denied, and the denial is logged with the exact fix):
+  - `exec = [binaries]`, `net = [hosts]`
+  - `context = bool` (receives the cwd/git of the active terminal)
+  - `terminal = ["run"]` (may run commands in a pane)
+  - `open_url = bool`
+- ☑️ **Crash isolation:** a crashed plugin pane shows the exit code, how long it ran and the last stderr lines, with buttons to restart or open it in the manager.
+- ✅ **Hot reload:** when a plugin's files change, the host restarts it (debounced) in place.
+- ✅ **Lifecycle for resources** (§11): widget processes start only while their pane is visible, pause in hidden tabs, and stop after an idle timeout.
+
+### 8.4 Other places plugins hook in (demo 04)
+- ✅ **Palette entries**, listed in the manifest. The process starts only when the entry is used; the palette can ask for an argument whose choices come from the plugin.
+- ✅ **Context chips**: a short command run on `cd` / prompt, with the result cached (e.g. kube context, venv, AWS profile).
+- ✅ **Block decorations**: regex rules in the manifest that tblocked runs itself (no plugin process). They make links (`action = "open"` → vim) and add counts to the block header (`1 error`).
+- ❌ Prompt replacement: the input editor owns the input line, and chips cover the use case.
+- ⏸ Status-bar segments: later.
+
+### 8.5 Tooling (demo 03)
+- ☑️ **Plugin manager pane:** a list of plugins with status dots, and per-plugin tabs for Overview (processes, message counts, restarts, permissions, enable/disable, open as pane, run check), `plugin.toml`, Source, and Protocol (a live stdin/stdout/stderr log).
+- ☑️ **CLI for agents:**
+  - `tblocked plugin new <name> --lang python|ts|bash` scaffolds `plugin.toml`, a working main file, `AGENTS.md` and `schema.json`.
+  - `tblocked plugin check <name>` checks the manifest, command, handshake, view schema and permissions, then runs a 15s soak test. Errors give exact JSON paths and fix hints; `--json` gives machine-readable output.
+  - Also: `tblocked plugin list | schema | logs <name>`.
+
+## 9. Command palette (demos 04, 06)
+- ✅ The palette exists and plugins can add entries.
+- 🟡 Opened with ⌘⇧P (demo: ⌥P or the title-bar button). Each entry shows its shortcut.
+- 🟡 **Ranked fuzzy matching** on the entry label: exact substring first, then letters at word starts, then consecutive letters (e.g. `ldel` → "Layout: delete…"). With an empty query, entries are grouped by source (tblocked / layouts / each plugin). With a query, results are one ranked list, each tagged with its source.
+- 🟡 **Two-step entries** (label ends in "…"): picking one opens a second list of choices, e.g. "Layout: delete…" → which layout, "Docker: restart container…" → which container (choices supplied by the plugin). ⌫ on an empty filter or Esc goes back a step.
+
+## 10. Layout templates (demo 07; first shown in archived demo 06)
+- ✅ Layout templates open several panes at once.
+- 🟡 Defined in `config.toml` under `[layouts.<name>]` as a split tree with `split = "row"|"col"`, `sizes = [...]` and `panes`. Leaves are `type = "terminal"` (optional `title`, `run`, `cwd`), `type = "widget"` (`widget = ...`) or `type = "plugin"` (`plugin = ...`).
+- 🟡 `cwd = "inherit"` (from the pane you open it from) or a path; a pane can override it.
+- 🟡 `open_in = "new-tab" | "replace-tab"`; optional `key` (e.g. ⌘⌥1).
+- 🟡 Opened from the palette ("Layout: open dev"), the tab "＋ ▾" menu, the per-layout hotkey, or the **layouts drawer**.
+- ✅ **The layouts panel is a drawer**, toggled from the rail just above the theme toggle, and it behaves like the theme drawer (glass, slides in, ✕ / Esc closes). It holds layout cards with thumbnails, open in a new tab / replace tab, delete, save tab as layout, the startup layout and the TOML preview. (Built as a drawer in demo 07.)
+- ✅ **Menus and drawers are closable:** the "＋ ▾" menu closes with Esc, its ✕, the ＋ button again, or a click outside. Drawers close with ✕, Esc or their rail toggle; also "Layouts: show/hide panel" in the palette.
+- ✅ **Layouts can be deleted** from the "＋ ▾" menu (✕ on hover, menu stays open), from the layouts panel (✕ on a card), and from the palette ("Layout: delete…").
+- 🟡 Deleting doesn't ask for confirmation. Instead a toast offers **undo**, which restores the layout in its original position; the palette also gets a "Layout: undo delete (name)" entry. Deleting the startup layout resets startup to a single terminal. Tabs already opened from that layout keep their panes.
+- 🟡 **Save current tab as layout**: captures the split tree, current sizes, pane types, titles and run commands, and writes TOML.
+- 🟡 Startup layout: `startup_layout = "<name>"` in `[general]`.
+- Cost: one shell per terminal pane, plus whatever `run` starts. Widgets and plugins follow the visible-only lifecycle.
+
+## 11. Resource budget (hard requirement)
+✅ The app must use a minimal-to-reasonable amount of RAM, CPU and GPU. Flag anything that would noticeably raise usage before building it.
+
+Principles:
+- **Render only when something changes.** No continuous redraw loop; idle ≈ 0% CPU/GPU. Animations render only while they run. The cursor blink costs at most one tiny redraw per half-second.
+- **Native only.** No Electron or webview (the biggest single saving vs Wave). Plugin UI is the declarative view nodes.
+- **Pay only for what's visible.** Widgets and plugins in hidden tabs pause; polling stops when nothing shows the result.
+- **Bounded memory.** Scrollback per pane is capped (lines/MB; ❓ defaults). Old blocks can be compressed or spilled to disk. Ring buffers (plugin logs) are capped.
+- **Lay out only visible lines.** Huge outputs cost no more to draw than small ones.
+- **Background work stays off the UI thread** (search, search-all-panes) and nothing keeps running afterwards.
+
+| feature | cost | mitigation |
+|---|---|---|
+| GPU text rendering | baseline | glyph atlas + one surface; redraw on change only |
+| blocks + editor | low | store output once; lay out visible lines only |
+| scrollback | ⚠ grows | per-pane cap; compress / spill old blocks |
+| mesh / gradient background | low | static texture, rebuilt on resize. **Animated backgrounds: not planned** (constant GPU) |
+| glass pane blur | low–med | blur the cached background once per resize; the blur behind magnify is live only during the animation, then snapshotted |
+| OS transparency / vibrancy | low | done by the compositor |
+| magnify animation | low | ~20 frames then idle |
+| hover tooltips | ~none | redraw one pane on mouse move |
+| built-in widgets | low | 1–2s refresh, only while visible |
+| processes widget | ⚠ med CPU | ≥2s refresh, only while visible |
+| plugin widget processes | ⚠ **5–40 MB each** (bash ≈ few MB, Python ≈ 10–20 MB, Bun/Node ≈ 30–50 MB) | visible-only lifecycle; show RSS in the manager; `plugin check` warns above a budget |
+| block actions | while running | one-shot |
+| palette / chips / decorations | ~none / low | listed in the manifest; chips cached; decorations are our regexes |
+| search / search all panes | burst | background thread over capped scrollback; incremental results |
+| hot reload (config + plugins) | low | one file watcher |
+| status-bar segments | ⚠ like widgets | deferred |
+
+## 12. Keybindings (consolidated)
+The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ instead. **The real bindings are the ones listed here.** Keybindings are expected to be configurable in `config.toml` (❓ confirm).
+
+| area | key | action |
+|---|---|---|
+| tabs | ⌘T · ⌘W | new tab · close pane (closing the last pane closes the tab) |
+| tabs | ⌘[ / ⌘] · ⌘1…9 | previous / next tab · go to tab N |
+| panes | ⌘D / ⌘⇧D | split right / down |
+| panes | ⌘N | new terminal pane |
+| panes | ⌃⇧ ← → ↑ ↓ · ⌃⇧1…9 | focus the pane in that direction · focus pane N |
+| panes | ⌘⇧↩ · ⌘M | magnify / restore |
+| app | ⌘⇧P · ⌘, | command palette · theme/settings |
+| palette | ↑↓ · ↩ · ⌫ (empty) / Esc | move · run or open the next step · back a step / close |
+| layouts | user-defined (e.g. ⌘⌥1) | open that layout |
+| blocks | ⌘↑ / ⌘↓ | select previous / next block |
+| blocks | ↑↓ · ↩ · Space · ⌘C · Esc | (block selected) move · re-run · fold · copy output · back to input |
+| blocks | ⌘K | clear blocks |
+| blocks | ⌘. · ⇧⌘. | fold/unfold current block · auto-fold on/off for the pane |
+| search | ⌘F · ⌘G / ⇧⌘G | search pane · next / previous match |
+| search | ⌥C · ⌥R · ⌥L | (in search) case · regex · only matching blocks |
+| search | ⌘⇧F · ⌥⌘F | search all panes · filter lines in the current block |
+| editor | ⌥⌫ ⌥⌦ · ⌘⌫ ⌘⌦ | delete word · delete to line start/end |
+| editor | ⌥← → · ⌘← → (+⇧) | jump a word · line start/end (select) |
+| editor | ⇧↩ · ↩ | newline · run |
+| editor | → (at end) / Tab | accept ghost suggestion |
+| editor | ↑ / ↓ · Ctrl+C · ⌘Z / ⇧⌘Z | history · clear input or interrupt · undo / redo |
+
+Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
+
+## 13. Open questions (ask the user)
+1. **Platforms:** macOS-only for v1? Everything so far assumes macOS (⌘ keys, vibrancy, pmset).
+2. **v1 scope:** confirm the first iteration (HANDOVER.md has a suggested phasing).
+3. **Tab completion:** our editor replaces zsh's line editor, so where do completions come from? (Ask zsh in the background, write our own path/command/history completion, or a hybrid.)
+4. **Session restore** on relaunch (tabs, layouts, scrollback)? Not discussed yet.
+5. **Default limits:** scrollback cap per pane; fold threshold (demo: 300 lines).
+6. **Rail:** always visible, or toggleable/hidden by default?
+7. **Configurable keybindings** in `config.toml`? (Assumed yes.)
+
+## 14. Interaction model (how features combine)
+These rules decide how features combine. They drive the focus and input-routing design. (The demos implement them only partly; follow this section.)
+
+### 14.1 Esc
+- ✅ **Esc closes only the topmost active layer, one layer per press.** Nothing underneath reacts to the same keypress (demo 06 fixed this).
+- 🟡 Order, topmost first:
+  1. palette: a second step goes back one step first
+  2. search-all-panes overlay
+  3. menus (＋ ▾)
+  4. the open drawer (theme / layouts)
+  5. in the focused pane: line-filter strip → search bar
+  6. block selection
+  7. magnified pane
+- ✅ **While a full-screen app (vim, less…) runs in the focused pane, Esc goes to the app.** The exception is an app-level layer open above it (palette, overlay, menu, drawer): that layer takes Esc first. Restore a magnified pane with ⌘⇧↩ / ⌘M instead.
+
+### 14.2 One overlay at a time
+- ✅ The palette, search-all-panes overlay, ＋ ▾ menu, theme drawer and layouts drawer are **mutually exclusive**: opening one closes whichever is open.
+- 🟡 **Magnify is a pane state, not an overlay.** A magnified pane stays magnified while the palette or a drawer opens above it (e.g. to run a palette command on it). This is an interpretation; confirm with the user.
+
+### 14.3 Search scope
+- ✅ **⌘F searches the focused pane, whatever its type:**
+  - terminal pane: blocks (§4);
+  - plugin manager: the active tab's content (`plugin.toml`, source, protocol log);
+  - plugin or widget pane: the visible text of its view.
+- ✅ **⌘⇧F (all panes) works as in §4 but covers terminal panes only:** blocks, plus pane titles, cwds and commands. 🟡 Plugin and widget panes are left out, to keep results focused (the user's lean: "might feel overwhelming").
+
+### 14.4 Highlight precedence on a line
+- ✅ As in demo 05: **search highlights win.** While a search is active, links and plugin decorations on lines with matches are not drawn; they come back when the search closes. Lines without matches keep their links and decorations.
+
+### 14.5 Pane header and pane top
+- ☑️ **Pane header** (as in demo 05), left to right:
+  - number · icon · title (+ cwd)
+  - [remembered-filter chip, only while filters are on]
+  - auto-fold toggle · search · search all panes · magnify · close
+  - 🟡 Plugin panes add a status dot (running / crashed).
+  - 🟡 At narrow widths, the secondary buttons fold into a "⋯" menu, and the chip and title truncate.
+- ✅ **Top of the pane** (as in demo 05), from the header down:
+  1. the search bar (while open)
+  2. the sticky header of the block being scrolled
+  3. the line-filter strip, inside its own block just below that block's header
+
+  Nothing else claims the top of a pane. The plugin manager's tab row is part of its own body. A full-screen app covers the whole pane body, and the header stays.
+

@@ -1,0 +1,21 @@
+# tblocked
+
+A personal, native terminal emulator in **Rust**: block-based like Warp, with widget panes and keybindings like Wave Terminal, glassy and themeable, extensible through agent-written plugins, and **lean on RAM, CPU and GPU**.
+
+**Status:** design phase done. **No Rust code yet.** Next up: the Rust architecture. Start with `HANDOVER.md`.
+
+## Key files
+- `FEATURES.md`: **the spec, the source of truth for what to build.** Status markers: ✅ decided · ☑️ accepted (shown in a demo, no objection) · 🟡 proposed · ❓ open · ❌ rejected.
+- `HANDOVER.md`: the reference demo and its caveats, technical risks, suggested phasing, first steps for the architecture work.
+- `demos/07-tblocked.html`: **the integrated reference demo**, every agreed feature in one app. Use it for look, feel and interactions; the § button in its rail labels regions with their FEATURES section. It is generated from `demos/src-07/` (`python3 demos/src-07/build.py demos`), so edit the parts there. The browser reserves some ⌘ keys, so the demo also accepts ⌥; the real keybindings are in FEATURES §12.
+- `demos/archive/`: demos 01–06, the earlier topic deep-dives (historical, partly superseded).
+
+## Working with this user
+- **Demo first.** For any new or unclear UX feature, build a self-contained HTML demo in `demos/` (next number: `08-…`) as a local file, or extend 07 via `demos/src-07/`, ask focused numbered questions, then record the outcome in `FEATURES.md` with the right status marker. Don't publish demos as artifacts.
+- **Wave conventions first** for hotkeys and UX, then iTerm2 and Warp.
+- **Resource budget is a hard requirement.** Whenever a feature or a technical choice would noticeably raise RAM, CPU or GPU use, say so up front, with a rough cost and a cheaper alternative. Render only on damage, native only (no Electron or webview), pay only for what's visible, bounded memory.
+- **No built-in AI features.**
+- Editor for "open in editor" is **vim**. Shell is **zsh**. Platform is macOS (whether other platforms matter is still open).
+- Plugins are written by agents. Favor whatever makes plugins easy for an agent to write, test and validate (NDJSON over stdio, `plugin.toml`, `tblocked plugin check`).
+- Get the user's approval on architecture before writing code. Git repo on `main` (baseline = end of the design phase); commit only when the user asks.
+- Keep spec decisions honest: don't upgrade 🟡 / ☑️ to ✅ without the user saying so.

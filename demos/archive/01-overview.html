@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked — demo 01</title>
+<style>
+  :root, [data-theme="night"] {
+    --bg: #0f1115; --bg-2: #161922; --bg-3: #1d212c; --border: #272c3a;
+    --fg: #d7dae0; --fg-dim: #7d8496; --accent: #7aa2f7; --accent-2: #bb9af7;
+    --ok: #9ece6a; --err: #f7768e; --warn: #e0af68; --sel: rgba(122,162,247,.14);
+    --ghost: #4b5263;
+  }
+  [data-theme="paper"] {
+    --bg: #f7f5f0; --bg-2: #efece4; --bg-3: #e6e2d8; --border: #d6d1c4;
+    --fg: #2b2a27; --fg-dim: #8a857a; --accent: #3a6ea5; --accent-2: #8a4fb0;
+    --ok: #3f8a3a; --err: #c0392b; --warn: #b7791f; --sel: rgba(58,110,165,.12);
+    --ghost: #b8b2a4;
+  }
+  [data-theme="ember"] {
+    --bg: #1a1412; --bg-2: #221a17; --bg-3: #2c221e; --border: #3a2d28;
+    --fg: #ead9cf; --fg-dim: #9a857a; --accent: #f0883e; --accent-2: #e5c07b;
+    --ok: #a3be8c; --err: #ef5f5f; --warn: #e5c07b; --sel: rgba(240,136,62,.14);
+    --ghost: #5d4a42;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 13px/1.5 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+  /* ---------- title bar + tabs ---------- */
+  .titlebar { display: flex; align-items: stretch; height: 36px; background: var(--bg-2);
+    border-bottom: 1px solid var(--border); padding-left: 76px; user-select: none; }
+  .lights { position: absolute; left: 14px; top: 12px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--bg-3); border: 1px solid var(--border); }
+  .tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; }
+  .tab { display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--fg-dim);
+    border-right: 1px solid var(--border); white-space: nowrap; }
+  .tab.active { color: var(--fg); background: var(--bg); box-shadow: inset 0 2px 0 var(--accent); }
+  .tab .x { opacity: 0; font-size: 11px; padding: 2px 4px; border-radius: 4px; }
+  .tab:hover .x { opacity: .7; } .tab .x:hover { background: var(--bg-3); opacity: 1; }
+  .tbtn { padding: 0 12px; color: var(--fg-dim); } .tbtn:hover { color: var(--fg); }
+
+  /* ---------- main area ---------- */
+  .main { flex: 1; display: flex; min-height: 0; }
+  .workspace { flex: 1; display: flex; min-width: 0; }
+  .tabview { flex: 1; display: none; min-width: 0; padding: 6px; }
+  .tabview.active { display: flex; }
+  .split { display: flex; flex: 1; gap: 6px; min-width: 0; min-height: 0; }
+  .split.v { flex-direction: column; }
+
+  .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
+  .pane.focused { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .blocks { flex: 1; overflow-y: auto; padding: 8px 0; }
+
+  .block { margin: 0 8px 6px; border-radius: 6px; border: 1px solid transparent; }
+  .block:hover { background: color-mix(in srgb, var(--bg-2) 60%, transparent); }
+  .block.selected { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  .block.err { box-shadow: inset 3px 0 0 var(--err); }
+  .bhead { display: flex; align-items: center; gap: 10px; padding: 6px 10px 2px; cursor: pointer; }
+  .bmeta { color: var(--fg-dim); font-size: 11px; display: flex; gap: 10px; }
+  .bcmd { padding: 0 10px; white-space: pre-wrap; word-break: break-all; }
+  .bcmd::before { content: "❯ "; color: var(--accent); }
+  .block.err .bcmd::before { color: var(--err); }
+  .bout { padding: 4px 10px 8px; white-space: pre-wrap; word-break: break-word; color: var(--fg); }
+  .block.collapsed .bout { display: none; }
+  .bactions { margin-left: auto; display: flex; gap: 2px; opacity: 0; }
+  .block:hover .bactions, .block.selected .bactions { opacity: 1; }
+  .bactions button { font-size: 11px; color: var(--fg-dim); padding: 1px 6px; border-radius: 4px; }
+  .bactions button:hover { background: var(--bg-3); color: var(--fg); }
+  .status-ok { color: var(--ok); } .status-err { color: var(--err); } .status-run { color: var(--warn); }
+  .spin { display: inline-block; animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+  .c-dir { color: var(--accent); font-weight: 600; } .c-ok { color: var(--ok); } .c-err { color: var(--err); }
+  .c-warn { color: var(--warn); } .c-dim { color: var(--fg-dim); } .c-acc2 { color: var(--accent-2); }
+
+  /* ---------- input editor ---------- */
+  .editor { border-top: 1px solid var(--border); background: var(--bg-2); padding: 8px 12px 10px; }
+  .ctx { display: flex; gap: 8px; font-size: 11px; color: var(--fg-dim); margin-bottom: 4px; }
+  .chip { padding: 0 7px; border-radius: 10px; background: var(--bg-3); }
+  .chip.cwd { color: var(--accent); } .chip.git { color: var(--accent-2); }
+  .field { position: relative; }
+  .field textarea, .field .mirror { font: inherit; line-height: 1.5; padding: 0; margin: 0; border: 0;
+    width: 100%; white-space: pre-wrap; word-break: break-all; letter-spacing: 0; }
+  .field textarea { position: relative; background: transparent; color: var(--fg); resize: none; outline: none;
+    overflow: hidden; caret-color: var(--accent); display: block; }
+  .field .mirror { position: absolute; inset: 0; color: transparent; pointer-events: none; }
+  .field .mirror .ghost { color: var(--ghost); }
+  .hint { font-size: 11px; color: var(--fg-dim); margin-top: 4px; min-height: 16px; }
+  .hint b { color: var(--accent); font-weight: 500; }
+
+  /* ---------- widgets sidebar ---------- */
+  .sidebar { width: 240px; border-left: 1px solid var(--border); background: var(--bg-2);
+    padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .sidebar.hidden { display: none; }
+  .widget { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .wtitle { display: flex; justify-content: space-between; font-size: 11px; color: var(--fg-dim);
+    text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
+  .big { font-size: 20px; font-weight: 600; }
+  .bar { height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .5s; }
+  canvas { width: 100%; height: 40px; display: block; }
+  .addw { border: 1px dashed var(--border); border-radius: 8px; padding: 8px; color: var(--fg-dim); text-align: center; }
+
+  /* ---------- status bar ---------- */
+  .statusbar { height: 24px; display: flex; align-items: center; gap: 14px; padding: 0 12px;
+    background: var(--bg-2); border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-dim); }
+  .statusbar .sp { flex: 1; }
+  .statusbar button:hover { color: var(--fg); }
+  .toast { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); background: var(--bg-3);
+    border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+
+  /* ---------- keymap overlay ---------- */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; }
+  .overlay.show { display: flex; }
+  .card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; padding: 18px 22px;
+    max-width: 640px; width: calc(100% - 32px); max-height: 80vh; overflow: auto; }
+  .card h3 { margin: 0 0 10px; font-size: 13px; color: var(--accent); }
+  .card table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+  .card td { padding: 3px 8px 3px 0; vertical-align: top; } .card td:first-child { color: var(--accent-2); white-space: nowrap; width: 180px; }
+</style>
+</head>
+<body data-theme="night">
+
+<div class="titlebar">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="tabs" id="tabs"></div>
+  <button class="tbtn" id="newTab" title="New tab (⌥T in demo, ⌘T in app)">＋</button>
+</div>
+
+<div class="main">
+  <div class="workspace" id="workspace"></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="widget"><div class="wtitle"><span>CPU</span><span id="cpuv">0%</span></div><canvas id="cpu"></canvas></div>
+    <div class="widget"><div class="wtitle"><span>Memory</span><span id="memv"></span></div>
+      <div class="big" id="memBig">—</div><div class="bar"><div id="memBar" style="width:0"></div></div></div>
+    <div class="widget"><div class="wtitle"><span>Network</span><span>en0</span></div>
+      <div>↓ <span id="netDown">0</span> KB/s</div><div>↑ <span id="netUp">0</span> KB/s</div></div>
+    <div class="widget"><div class="wtitle"><span>Git</span><span>focused pane</span></div>
+      <div id="gitW"></div></div>
+    <div class="widget"><div class="wtitle"><span>Clock</span><span>local</span></div><div class="big" id="clock"></div></div>
+    <div class="addw">＋ add widget (plugin)</div>
+  </aside>
+</div>
+
+<div class="statusbar">
+  <span id="sbPane"></span>
+  <span class="sp"></span>
+  <button id="themeBtn">theme: night</button>
+  <button id="sideBtn">widgets ⌥B</button>
+  <button id="keysBtn">keys ?</button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="overlay" id="keys"><div class="card">
+  <h3>Input editor (Warp-style)</h3>
+  <table>
+    <tr><td>⌥⌫ / ⌥⌦</td><td>Delete word left / right</td></tr>
+    <tr><td>⌘⌫ / ⌘⌦</td><td>Delete to line start / end</td></tr>
+    <tr><td>⌥← / ⌥→</td><td>Jump word</td></tr>
+    <tr><td>⌘← / ⌘→</td><td>Line start / end</td></tr>
+    <tr><td>⇧ + any move</td><td>Extend selection</td></tr>
+    <tr><td>⇧↩</td><td>New line (multi-line command)</td></tr>
+    <tr><td>↩</td><td>Run</td></tr>
+    <tr><td>→ at end / Tab</td><td>Accept ghost suggestion from history</td></tr>
+    <tr><td>↑ / ↓ (on first/last line)</td><td>History</td></tr>
+    <tr><td>Ctrl+C</td><td>Clear input (or interrupt running block)</td></tr>
+    <tr><td>⌘Z / ⇧⌘Z</td><td>Undo / redo</td></tr>
+  </table>
+  <h3>Blocks</h3>
+  <table>
+    <tr><td>⌘↑ / ⌘↓</td><td>Select previous / next block</td></tr>
+    <tr><td>Esc</td><td>Back to input</td></tr>
+    <tr><td>click header</td><td>Select · double-click to collapse</td></tr>
+    <tr><td>⌥K</td><td>Clear all blocks (⌘K in app)</td></tr>
+  </table>
+  <h3>Panes &amp; tabs (browser reserves ⌘T/⌘W, so the demo uses ⌥)</h3>
+  <table>
+    <tr><td>⌥T</td><td>New tab (⌘T)</td></tr>
+    <tr><td>⌥D / ⌥⇧D</td><td>Split right / down (⌘D / ⇧⌘D)</td></tr>
+    <tr><td>⌥W</td><td>Close pane (⌘W)</td></tr>
+    <tr><td>⌥[ / ⌥]</td><td>Focus previous / next pane</td></tr>
+    <tr><td>⌥B</td><td>Toggle widgets sidebar</td></tr>
+  </table>
+  <div class="c-dim">Fake commands: help, ls, cd, pwd, echo, git status, cargo build, sleep N, date, false, clear</div>
+</div></div>
+
+<script>
+/* ================= fake shell ================= */
+const FS = {
+  "~": ["code/", "notes.md", ".zshrc", "Downloads/"],
+  "~/code": ["tblocked/", "dotfiles/"],
+  "~/code/tblocked": ["Cargo.toml", "src/", "demos/", "README.md"],
+  "~/code/dotfiles": ["zsh/", "nvim/"],
+  "~/Downloads": [],
+};
+const BRANCH = { "~/code/tblocked": "main", "~/code/dotfiles": "master" };
+const COMMANDS = ["help", "ls", "cd", "pwd", "echo", "git status", "cargo build", "sleep", "date", "false", "clear"];
+
+function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function resolve(cwd, arg) {
+  if (!arg || arg === "~") return "~";
+  if (arg === "..") return cwd === "~" ? "~" : cwd.slice(0, cwd.lastIndexOf("/"));
+  const p = arg.startsWith("~") ? arg : cwd + "/" + arg.replace(/\/$/, "");
+  return p in FS ? p : null;
+}
+
+// Each run yields output chunks over time so blocks can show "running"
+async function* run(pane, cmdline) {
+  const [cmd, ...args] = cmdline.trim().split(/\s+/);
+  const cwd = pane.cwd;
+  switch (cmd) {
+    case "help": yield `Fake commands: <span class="c-acc2">${COMMANDS.join("  ")}</span>\nPress <span class="c-acc2">?</span> in the status bar for keybindings.`; return 0;
+    case "pwd": yield cwd.replace("~", "/Users/you"); return 0;
+    case "echo": yield esc(args.join(" ")); return 0;
+    case "date": yield new Date().toString(); return 0;
+    case "false": return 1;
+    case "ls": {
+      const d = args[0] ? resolve(cwd, args[0]) : cwd;
+      if (!d) { yield `<span class="c-err">ls: ${esc(args[0])}: No such file or directory</span>`; return 1; }
+      yield FS[d].map(f => f.endsWith("/") ? `<span class="c-dir">${f}</span>` : f).join("  ") || "";
+      return 0;
+    }
+    case "cd": {
+      const d = resolve(cwd, args[0]);
+      if (!d) { yield `<span class="c-err">cd: no such file or directory: ${esc(args[0])}</span>`; return 1; }
+      pane.cwd = d; return 0;
+    }
+    case "git": {
+      if (!BRANCH[cwd]) { yield `<span class="c-err">fatal: not a git repository (or any of the parent directories): .git</span>`; return 128; }
+      yield `On branch <span class="c-acc2">${BRANCH[cwd]}</span>\nChanges not staged for commit:\n\t<span class="c-err">modified:   src/main.rs</span>\n\nUntracked files:\n\t<span class="c-err">demos/</span>`;
+      return 0;
+    }
+    case "cargo": {
+      if (cwd !== "~/code/tblocked") { yield `<span class="c-err">error: could not find \`Cargo.toml\` in \`${cwd}\` or any parent directory</span>`; return 101; }
+      const crates = ["libc v0.2.161", "bitflags v2.6.0", "unicode-width v0.2.0", "vte v0.13.0", "portable-pty v0.8.1", "wgpu v23.0.0", "winit v0.30.5", "tblocked v0.1.0"];
+      for (const c of crates) { await sleep(250 + Math.random() * 350); if (pane.interrupted) return 130; yield `   <span class="c-ok">Compiling</span> ${c}\n`; }
+      await sleep(300);
+      yield `<span class="c-warn">warning</span>: unused variable: \`grid\`\n  --> src/term.rs:42:9\n`;
+      yield `    <span class="c-ok">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s) in 3.12s`;
+      return 0;
+    }
+    case "sleep": {
+      const n = Math.min(parseFloat(args[0]) || 1, 30);
+      const end = Date.now() + n * 1000;
+      while (Date.now() < end) { await sleep(100); if (pane.interrupted) return 130; }
+      return 0;
+    }
+    case "": return 0;
+    default: yield `<span class="c-err">zsh: command not found: ${esc(cmd)}</span>`; return 127;
+  }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ================= shared history ================= */
+const history = ["git status", "cargo build", "ls", "cd code/tblocked", "echo hello blocks"];
+
+/* ================= panes ================= */
+let paneSeq = 0, focusedPane = null;
+const panes = new Set();
+
+function createPane(cwd = "~") {
+  const el = document.createElement("div");
+  el.className = "pane";
+  el.innerHTML = `
+    <div class="blocks"></div>
+    <div class="editor">
+      <div class="ctx"><span class="chip cwd"></span><span class="chip git"></span><span class="chip run" style="display:none"></span></div>
+      <div class="field"><div class="mirror"></div><textarea rows="1" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></div>
+      <div class="hint"></div>
+    </div>`;
+  const pane = { id: ++paneSeq, el, cwd, blocksEl: el.querySelector(".blocks"), ta: el.querySelector("textarea"),
+    mirror: el.querySelector(".mirror"), hint: el.querySelector(".hint"), histIdx: null, draft: "", running: null, selected: null };
+  panes.add(pane);
+  el.addEventListener("mousedown", () => focusPane(pane));
+  pane.ta.addEventListener("keydown", e => onEditorKey(pane, e));
+  pane.ta.addEventListener("input", () => { pane.histIdx = null; renderEditor(pane); });
+  pane.ta.addEventListener("keyup", () => renderEditor(pane));
+  pane.ta.addEventListener("click", () => renderEditor(pane));
+  pane.el.addEventListener("keydown", e => onPaneKey(pane, e));
+  updateCtx(pane); renderEditor(pane);
+  return pane;
+}
+
+function focusPane(pane) {
+  if (focusedPane === pane) return;
+  focusedPane?.el.classList.remove("focused");
+  focusedPane = pane; pane.el.classList.add("focused");
+  if (!pane.selected) setTimeout(() => pane.ta.focus());
+  updateCtx(pane); updateStatus();
+}
+
+function updateCtx(pane) {
+  pane.el.querySelector(".cwd").textContent = pane.cwd;
+  const g = pane.el.querySelector(".git"), b = BRANCH[pane.cwd];
+  g.style.display = b ? "" : "none"; g.textContent = b ? " " + b : "";
+  if (pane === focusedPane) renderGitWidget();
+}
+
+/* ================= blocks ================= */
+function addBlock(pane, cmd) {
+  const b = document.createElement("div");
+  b.className = "block";
+  b.innerHTML = `
+    <div class="bhead"><div class="bmeta"><span class="st status-run"><span class="spin">◐</span> running</span><span class="dur"></span><span class="bcwd c-dim">${esc(pane.cwd)}</span></div>
+      <div class="bactions"><button data-a="copy">copy output</button><button data-a="cmd">copy cmd</button><button data-a="rerun">re-run</button><button data-a="fold">fold</button></div></div>
+    <div class="bcmd">${esc(cmd)}</div><div class="bout"></div>`;
+  b.dataset.cmd = cmd;
+  b.querySelector(".bhead").addEventListener("click", e => {
+    const a = e.target.dataset.a;
+    if (a === "copy") { navigator.clipboard?.writeText(b.querySelector(".bout").innerText); toast("Output copied"); }
+    else if (a === "cmd") { navigator.clipboard?.writeText(cmd); toast("Command copied"); }
+    else if (a === "rerun") execute(pane, cmd);
+    else if (a === "fold") b.classList.toggle("collapsed");
+    else selectBlock(pane, b);
+  });
+  b.querySelector(".bhead").addEventListener("dblclick", () => b.classList.toggle("collapsed"));
+  pane.blocksEl.appendChild(b);
+  pane.blocksEl.scrollTop = pane.blocksEl.scrollHeight;
+  return b;
+}
+
+function selectBlock(pane, b) {
+  pane.selected?.classList.remove("selected");
+  pane.selected = b;
+  if (b) { b.classList.add("selected"); b.scrollIntoView({ block: "nearest" }); pane.el.tabIndex = -1; pane.el.focus(); }
+  else pane.ta.focus();
+}
+
+async function execute(pane, cmd) {
+  if (pane.running) { toast("Block still running — Ctrl+C to interrupt"); return; }
+  if (cmd.trim() === "clear") { pane.blocksEl.innerHTML = ""; pane.selected = null; return; }
+  if (cmd.trim()) { const i = history.indexOf(cmd); if (i >= 0) history.splice(i, 1); history.push(cmd); }
+  const b = addBlock(pane, cmd), out = b.querySelector(".bout"), t0 = performance.now();
+  pane.running = b; pane.interrupted = false; renderEditor(pane);
+  const timer = setInterval(() => b.querySelector(".dur").textContent = fmtDur(performance.now() - t0), 100);
+  const gen = run(pane, cmd);
+  let r;
+  while (!(r = await gen.next()).done) { out.innerHTML += r.value; pane.blocksEl.scrollTop = pane.blocksEl.scrollHeight; }
+  clearInterval(timer);
+  const code = pane.interrupted ? 130 : r.value;
+  if (pane.interrupted) out.innerHTML += `<span class="c-dim">^C</span>`;
+  if (!out.innerHTML) out.remove();
+  const st = b.querySelector(".st");
+  st.className = "st " + (code === 0 ? "status-ok" : "status-err");
+  st.textContent = code === 0 ? "✓ 0" : "✗ " + code;
+  if (code !== 0) b.classList.add("err");
+  b.querySelector(".dur").textContent = fmtDur(performance.now() - t0);
+  pane.running = null; updateCtx(pane); renderEditor(pane);
+  pane.blocksEl.scrollTop = pane.blocksEl.scrollHeight;
+}
+const fmtDur = ms => ms < 1000 ? Math.round(ms) + "ms" : (ms / 1000).toFixed(1) + "s";
+
+/* ================= input editor ================= */
+function suggestion(pane) {
+  const v = pane.ta.value;
+  if (!v || pane.ta.selectionStart !== v.length || pane.ta.selectionEnd !== v.length) return "";
+  for (let i = history.length - 1; i >= 0; i--) if (history[i].startsWith(v) && history[i] !== v) return history[i].slice(v.length);
+  return "";
+}
+
+function renderEditor(pane) {
+  const ta = pane.ta;
+  ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px";
+  pane.mirror.innerHTML = esc(ta.value) + `<span class="ghost">${esc(suggestion(pane))}</span>`;
+  const run = pane.el.querySelector(".run");
+  if (pane.running) { run.style.display = ""; run.textContent = "● running — Ctrl+C to interrupt"; } else run.style.display = "none";
+}
+
+function flash(pane, msg) {
+  pane.hint.innerHTML = msg;
+  clearTimeout(pane.hintT); pane.hintT = setTimeout(() => pane.hint.innerHTML = "", 1400);
+}
+
+// word boundary helpers: a "word" is a run of [A-Za-z0-9_] OR a run of other non-space chars
+const isWord = c => /[\w]/.test(c), isSpace = c => /\s/.test(c);
+function wordLeft(s, i) {
+  while (i > 0 && isSpace(s[i - 1]) && s[i - 1] !== "\n") i--;
+  if (i > 0 && s[i - 1] === "\n") return i - 1;
+  const w = i > 0 && isWord(s[i - 1]);
+  while (i > 0 && !isSpace(s[i - 1]) && isWord(s[i - 1]) === w) i--;
+  return i;
+}
+function wordRight(s, i) {
+  while (i < s.length && isSpace(s[i]) && s[i] !== "\n") i++;
+  if (i < s.length && s[i] === "\n") return i + 1;
+  const w = i < s.length && isWord(s[i]);
+  while (i < s.length && !isSpace(s[i]) && isWord(s[i]) === w) i++;
+  return i;
+}
+const lineStart = (s, i) => s.lastIndexOf("\n", i - 1) + 1;
+const lineEnd = (s, i) => { const n = s.indexOf("\n", i); return n < 0 ? s.length : n; };
+
+// delete via execCommand so native undo (⌘Z) keeps working
+function deleteRange(ta, a, b) {
+  if (a === b) return;
+  ta.setSelectionRange(Math.min(a, b), Math.max(a, b));
+  document.execCommand("delete");
+}
+function replaceAll(ta, text) { ta.select(); document.execCommand(text ? "insertText" : "delete", false, text); }
+
+function onEditorKey(pane, e) {
+  const ta = pane.ta, s = ta.value, c = ta.selectionStart, hasSel = ta.selectionStart !== ta.selectionEnd;
+  const alt = e.altKey, meta = e.metaKey, ctrl = e.ctrlKey;
+  if (alt && ["KeyT", "KeyD", "KeyW", "KeyB", "KeyK", "BracketLeft", "BracketRight"].includes(e.code)) return; // global
+
+  if (e.key === "Backspace" && !hasSel && (alt || meta)) {
+    e.preventDefault();
+    const to = meta ? (c === lineStart(s, c) && c > 0 ? c - 1 : lineStart(s, c)) : wordLeft(s, c);
+    deleteRange(ta, to, c); flash(pane, meta ? "<b>⌘⌫</b> delete to line start" : "<b>⌥⌫</b> delete word"); return;
+  }
+  if (e.key === "Delete" && !hasSel && (alt || meta)) {
+    e.preventDefault();
+    deleteRange(ta, c, meta ? lineEnd(s, c) : wordRight(s, c)); flash(pane, meta ? "<b>⌘⌦</b> delete to line end" : "<b>⌥⌦</b> delete word right"); return;
+  }
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && (alt || meta)) {
+    e.preventDefault();
+    const left = e.key === "ArrowLeft", head = ta.selectionDirection === "backward" ? ta.selectionStart : ta.selectionEnd;
+    const anchor = ta.selectionDirection === "backward" ? ta.selectionEnd : ta.selectionStart;
+    const to = meta ? (left ? lineStart(s, head) : lineEnd(s, head)) : (left ? wordLeft(s, head) : wordRight(s, head));
+    if (e.shiftKey) ta.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? "backward" : "forward");
+    else ta.setSelectionRange(to, to);
+    flash(pane, `<b>${meta ? "⌘" : "⌥"}${e.shiftKey ? "⇧" : ""}${left ? "←" : "→"}</b> ${meta ? "line " + (left ? "start" : "end") : "word"}${e.shiftKey ? " (select)" : ""}`);
+    renderEditor(pane); return;
+  }
+  if ((e.key === "ArrowRight" && !e.shiftKey && !hasSel && c === s.length) || (e.key === "Tab" && !e.shiftKey)) {
+    const sug = suggestion(pane);
+    if (sug) { e.preventDefault(); document.execCommand("insertText", false, sug); flash(pane, "<b>→</b> accepted suggestion"); return; }
+    if (e.key === "Tab") { e.preventDefault(); const m = COMMANDS.filter(x => x.startsWith(s) && s); if (m.length === 1) replaceAll(ta, m[0] + " "); else if (m.length) flash(pane, m.join("  ")); return; }
+  }
+  if (ctrl && e.key === "c") {
+    e.preventDefault();
+    if (pane.running) { pane.interrupted = true; flash(pane, "<b>^C</b> interrupt"); }
+    else { replaceAll(ta, ""); flash(pane, "<b>^C</b> cleared input"); }
+    return;
+  }
+  if (meta && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    const all = [...pane.blocksEl.querySelectorAll(".block")];
+    if (e.key === "ArrowUp" && all.length) selectBlock(pane, all[all.length - 1]);
+    return;
+  }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (pane.running) { toast("Block still running — Ctrl+C to interrupt"); return; }
+    const cmd = s; replaceAll(ta, ""); ta.value = ""; pane.histIdx = null; execute(pane, cmd); renderEditor(pane); return;
+  }
+  // history: only when caret is on the first (↑) / last (↓) line
+  if (e.key === "ArrowUp" && !e.shiftKey && !s.slice(0, c).includes("\n")) {
+    e.preventDefault();
+    if (pane.histIdx === null) { pane.draft = s; pane.histIdx = history.length; }
+    if (pane.histIdx > 0) { pane.histIdx--; ta.value = history[pane.histIdx]; ta.setSelectionRange(ta.value.length, ta.value.length); }
+    renderEditor(pane); return;
+  }
+  if (e.key === "ArrowDown" && !e.shiftKey && !s.slice(c).includes("\n") && pane.histIdx !== null) {
+    e.preventDefault();
+    pane.histIdx++;
+    ta.value = pane.histIdx >= history.length ? (pane.histIdx = null, pane.draft) : history[pane.histIdx];
+    ta.setSelectionRange(ta.value.length, ta.value.length); renderEditor(pane); return;
+  }
+  if (e.key === "Enter" && e.shiftKey) setTimeout(() => flash(pane, "<b>⇧↩</b> new line"));
+}
+
+// keys while a block is selected
+function onPaneKey(pane, e) {
+  if (e.target === pane.ta || !pane.selected) return;
+  const all = [...pane.blocksEl.querySelectorAll(".block")], i = all.indexOf(pane.selected);
+  if (e.key === "ArrowUp") { e.preventDefault(); if (i > 0) selectBlock(pane, all[i - 1]); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); if (i < all.length - 1) selectBlock(pane, all[i + 1]); else selectBlock(pane, null); }
+  else if (e.key === "Escape") selectBlock(pane, null);
+  else if (e.key === "Enter") execute(pane, pane.selected.dataset.cmd);
+  else if (e.key === " ") { e.preventDefault(); pane.selected.classList.toggle("collapsed"); }
+  else if (e.key === "c" && (e.metaKey || e.ctrlKey)) { navigator.clipboard?.writeText(pane.selected.querySelector(".bout")?.innerText || ""); toast("Output copied"); }
+}
+
+/* ================= tabs & splits ================= */
+const tabsEl = document.getElementById("tabs"), ws = document.getElementById("workspace");
+let tabs = [], activeTab = null, tabSeq = 0;
+
+function newTab() {
+  const view = document.createElement("div"); view.className = "tabview";
+  const pane = createPane(); view.appendChild(pane.el); ws.appendChild(view);
+  const tab = { id: ++tabSeq, view, el: document.createElement("div") };
+  tab.el.className = "tab";
+  tab.el.innerHTML = `<span>zsh ${tab.id}</span><button class="x">✕</button>`;
+  tab.el.addEventListener("click", e => e.target.classList.contains("x") ? closeTab(tab) : activate(tab));
+  tabsEl.appendChild(tab.el); tabs.push(tab); activate(tab); focusPane(pane);
+}
+function activate(tab) {
+  tabs.forEach(t => { t.el.classList.toggle("active", t === tab); t.view.classList.toggle("active", t === tab); });
+  activeTab = tab;
+  const p = [...panes].find(p => tab.view.contains(p.el)); if (p) { focusedPane = null; focusPane(p); }
+}
+function closeTab(tab) {
+  if (tabs.length === 1) { toast("Last tab — the app would quit here"); return; }
+  [...panes].filter(p => tab.view.contains(p.el)).forEach(p => panes.delete(p));
+  tab.view.remove(); tab.el.remove(); tabs = tabs.filter(t => t !== tab);
+  if (activeTab === tab) activate(tabs[tabs.length - 1]);
+}
+function split(dir) {
+  const old = focusedPane, parent = old.el.parentElement;
+  const wrap = document.createElement("div"); wrap.className = "split" + (dir === "v" ? " v" : "");
+  parent.replaceChild(wrap, old.el);
+  const fresh = createPane(old.cwd);
+  wrap.append(old.el, fresh.el); focusPane(fresh);
+}
+function closePane() {
+  const p = focusedPane, parent = p.el.parentElement;
+  if (parent.classList.contains("tabview")) { closeTab(activeTab); return; }
+  p.el.remove(); panes.delete(p);
+  const sibling = parent.firstElementChild; parent.replaceWith(sibling);
+  const next = sibling.classList.contains("pane") ? [...panes].find(x => x.el === sibling) : [...panes].find(x => sibling.contains(x.el));
+  focusedPane = null; focusPane(next);
+}
+function cyclePane(d) {
+  const list = [...panes].filter(p => activeTab.view.contains(p.el))
+    .sort((a, b) => a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1);
+  const i = list.indexOf(focusedPane); focusPane(list[(i + d + list.length) % list.length]);
+}
+
+/* ================= global keys ================= */
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.getElementById("keys").classList.remove("show");
+  if (!e.altKey) return;
+  const map = { KeyT: newTab, KeyW: closePane, KeyB: toggleSidebar, BracketLeft: () => cyclePane(-1), BracketRight: () => cyclePane(1),
+    KeyD: () => split(e.shiftKey ? "v" : "h"), KeyK: () => { focusedPane.blocksEl.innerHTML = ""; focusedPane.selected = null; toast("Blocks cleared"); } };
+  if (map[e.code]) { e.preventDefault(); map[e.code](); }
+});
+
+function updateStatus() {
+  const n = activeTab ? [...panes].filter(p => activeTab.view.contains(p.el)).length : 0;
+  document.getElementById("sbPane").textContent = `pane ${focusedPane?.id} · ${n} pane${n > 1 ? "s" : ""} in tab · ⌥D split · ⌥T tab`;
+}
+function toast(m) { const t = document.getElementById("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 1400); }
+
+/* ================= widgets ================= */
+const sidebar = document.getElementById("sidebar");
+function toggleSidebar() { sidebar.classList.toggle("hidden"); }
+document.getElementById("sideBtn").onclick = toggleSidebar;
+document.getElementById("keysBtn").onclick = () => document.getElementById("keys").classList.add("show");
+document.getElementById("keys").onclick = e => { if (e.target.id === "keys") e.target.classList.remove("show"); };
+const themes = ["night", "paper", "ember"];
+document.getElementById("themeBtn").onclick = e => {
+  const t = themes[(themes.indexOf(document.body.dataset.theme) + 1) % themes.length];
+  document.body.dataset.theme = t; e.target.textContent = "theme: " + t;
+};
+document.getElementById("newTab").onclick = newTab;
+
+function renderGitWidget() {
+  const b = BRANCH[focusedPane?.cwd];
+  document.getElementById("gitW").innerHTML = b
+    ? `<div class="c-acc2"> ${b}</div><div class="c-dim">1 modified · 1 untracked</div>` : `<div class="c-dim">not a repo</div>`;
+}
+
+const cpuHist = Array(40).fill(10);
+let cpu = 12;
+function tick() {
+  cpu = Math.max(2, Math.min(95, cpu + (Math.random() - .5) * 14 + (focusedPane?.running ? 6 : -2)));
+  cpuHist.push(cpu); cpuHist.shift();
+  document.getElementById("cpuv").textContent = Math.round(cpu) + "%";
+  const cv = document.getElementById("cpu"), dpr = devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  const g = cv.getContext("2d"), w = cv.width, h = cv.height, col = getComputedStyle(document.body).getPropertyValue("--accent");
+  g.clearRect(0, 0, w, h); g.beginPath();
+  cpuHist.forEach((v, i) => { const x = i / (cpuHist.length - 1) * w, y = h - v / 100 * h; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  g.strokeStyle = col; g.lineWidth = 1.5 * dpr; g.stroke();
+  g.lineTo(w, h); g.lineTo(0, h); g.closePath(); g.globalAlpha = .15; g.fillStyle = col; g.fill(); g.globalAlpha = 1;
+  const used = 9.4 + Math.random() * .6;
+  document.getElementById("memBig").textContent = used.toFixed(1) + " GB";
+  document.getElementById("memv").textContent = "of 16 GB";
+  document.getElementById("memBar").style.width = (used / 16 * 100) + "%";
+  document.getElementById("netDown").textContent = Math.round(Math.random() * 900);
+  document.getElementById("netUp").textContent = Math.round(Math.random() * 120);
+  document.getElementById("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+setInterval(tick, 1000);
+
+/* ================= boot ================= */
+newTab();
+(async () => {
+  const p = focusedPane;
+  await execute(p, "cd code/tblocked");
+  await execute(p, "git status");
+  await execute(p, "ls");
+  tick();
+})();
+tick();
+</script>
+</body>
+</html>

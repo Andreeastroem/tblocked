@@ -1,0 +1,10 @@
+# macOS
+.DS_Store
+
+# Rust (for the upcoming implementation)
+/target/
+**/*.rs.bk
+
+# scratch files from headless demo tests
+demos/.t7*.html
+demos/.tmp*.html
