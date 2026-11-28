@@ -25,6 +25,8 @@ pub enum Action {
     LayoutsDrawer,
     /// The `＋ ▾` menu.
     TabMenu,
+    /// A plugin's block action on the current block (the selected one, else the last).
+    BlockPlugin(u16),
     /// ⌘= / ⌘− / ⌘0: text size.
     FontBigger,
     FontSmaller,
@@ -74,6 +76,7 @@ impl Action {
             Action::Layout(n) => format!("layout_{n}"),
             Action::LayoutsDrawer => "layouts_drawer".into(),
             Action::TabMenu => "tab_menu".into(),
+            Action::BlockPlugin(n) => format!("block_action_{n}"),
             Action::FontBigger => "font_bigger".into(),
             Action::FontSmaller => "font_smaller".into(),
             Action::FontReset => "font_reset".into(),
@@ -118,6 +121,9 @@ impl Action {
         }
         if let Some(k) = name.strip_prefix("widget_").and_then(tb_widgets::Kind::from_name) {
             return Some(Action::Widget(k));
+        }
+        if let Some(n) = name.strip_prefix("block_action_").and_then(|n| n.parse().ok()) {
+            return Some(Action::BlockPlugin(n));
         }
         if let Some(n) = name.strip_prefix("layout_").and_then(|n| n.parse().ok()) {
             return Some(Action::Layout(n));

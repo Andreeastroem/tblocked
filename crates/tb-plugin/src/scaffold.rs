@@ -166,6 +166,13 @@ one JSON object per line, UTF-8. **stdout carries protocol messages only. Log to
 - `{"type":"open_url","url":"…"}`: needs `permissions.open_url = true`.
 - `{"type":"choices","items":[{"label":"…","value":"…"?,"hint":"…"?}]}`: the answer to a palette entry whose label ends in "…" (see below).
 
+## Block actions (`kind = "block-action"` with `[block_action]`: `label`, `when`)
+A button with your `label` appears on finished blocks that match `when` (`always`, `exit_nonzero`, `output_is_json`: the output starts
+with `{`/`[` and ends with `}`/`]`). Clicking it (or the palette's "Block: <label>", or the action `block_action_<n>`) starts your process,
+sends `init`, waits for `hello`, then `invoke {action:<label>, block:{command, output (256 KB at most), exit}}`. Answer with one
+`{"type":"render","target":"block","view":<node>}`: it shows under the block (40 rows at most, read-only, ✕ closes it) and your process is
+stopped. No answer within 10 s shows "did not answer". `notify`, `run` and `open_url` work as usual.
+
 ## Context chips (`[[chip]]` in `plugin.toml`: `label`, `command`)
 tblocked itself runs `command` (an argv, no shell, no plugin process) in a terminal pane's directory when the pane shows a prompt in a
 new directory, and again at a prompt once the last answer is 10 s old. Its first output line (40 characters at most) becomes a chip above

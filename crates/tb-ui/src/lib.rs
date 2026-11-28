@@ -79,6 +79,16 @@ pub(crate) struct Tones {
 }
 
 impl Tones {
+    /// Tones for measuring only (a view's height doesn't depend on colour).
+    fn sizing() -> Tones {
+        let k = Tokens::derive(&tb_config::ThemeConfig::default());
+        let z = Rgba::default();
+        Tones {
+            fg: k.fg, dim: k.fg_dim, chrome: k.chrome, faint: z, ghost: z, accent: k.accent, on_accent: z, ok: z, err: z, warn: z,
+            bg: z, cursor: z, surface: z, ink: k.ink, hover: z, line: z, k,
+        }
+    }
+
     fn new(app: &App) -> Tones {
         let k = &app.tokens;
         let p = &app.palette;

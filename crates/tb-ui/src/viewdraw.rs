@@ -348,8 +348,9 @@ impl Drawer<'_> {
                     *cw *= avail / rest;
                 }
             }
-        } else if sum < avail && keep.len() > 1 {
-            // give the slack to the first column so the rest stay readable
+        } else if sum < avail && keep.len() > 1 && widths[0] >= 10.0 * sw {
+            // A table led by a wide name column (processes) gives it the slack so the numbers
+            // stay together at the right; a table of short columns stays compact.
             widths[0] += avail - sum;
         }
         let mut cy = y;

@@ -255,6 +255,8 @@ impl App {
         self.palette_plugins =
             all.iter().filter(|p| !p.manifest.palette.is_empty() && !p.manifest.command.is_empty()).cloned().collect();
         self.rebuild_chip_sources(&all);
+        self.block_plugins = all.iter().filter(|p| p.manifest.block_action.is_some() && !p.manifest.command.is_empty()).cloned().collect();
+        self.sync_block_actions();
         self.plugin_widgets =
             all.into_iter().filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty()).collect();
     }

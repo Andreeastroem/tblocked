@@ -808,3 +808,51 @@ fn plugin_chips_appear_above_the_input_from_a_short_command() {
     // A chip with nothing to say is not shown.
     assert_eq!(a.panes[&term].chips.len(), 1, "{:?}", a.panes[&term].chips);
 }
+
+#[test]
+fn a_plugin_block_action_answers_under_its_block() {
+    let dir = tmp("blockact");
+    let p = dir.join("shout");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        "name = \"shout\"\nversion = \"0.1.0\"\nkind = \"block-action\"\ncommand = [\"python3\", \"main.py\"]\nprotocol = 1\n\n[block_action]\nlabel = \"shout\"\nwhen = \"always\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("main.py"),
+        r#"import json, sys
+def send(m): print(json.dumps(m), flush=True)
+sys.stdin.readline()
+send({"type": "hello", "protocol": 1})
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("type") == "invoke":
+        b = m["block"]
+        send({"type": "render", "target": "block", "view": {"type": "col", "children": [
+            {"type": "text", "value": "got: " + b["command"]},
+            {"type": "text", "value": "output: " + b["output"].strip(), "tone": "dim"}]}})
+"#,
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    let term = *a.panes.keys().next().unwrap();
+    assert_eq!(a.panes[&term].ui.block_actions.len(), 1);
+    typ(&mut a, "echo hi");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "the block finished", |a| a.panes[&term].term().session.blocks.iter().any(|b| b.command == "echo hi" && !b.live));
+    let block = a.panes[&term].term().session.blocks.iter().find(|b| b.command == "echo hi").unwrap().id;
+    a.block_action(term, block, tb_app::BlockAction::Plugin(0));
+    relayout(&mut a); // "running…" is laid out under the block
+    wait(&mut a, "the answer", |a| a.panes[&term].ui.results.get(&block).is_some_and(|r| r.view.text().contains("got: echo hi")));
+    assert!(a.panes[&term].ui.results[&block].view.text().contains("output: hi"));
+    relayout(&mut a);
+    // ✕ removes it.
+    let hit = a.geometry.hits.iter().rev().find(|(_, h)| matches!(h, tb_app::Hit::Block(_, _, tb_app::BlockPart::CloseResult))).map(|(r, _)| *r).expect("a close hit");
+    a.pointer_moved((hit.x + hit.w / 2.0, hit.y + hit.h / 2.0), Mods::default());
+    a.pointer_down(MouseButton::Left, Mods::default());
+    assert!(a.panes[&term].ui.results.is_empty());
+}

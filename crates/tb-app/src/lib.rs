@@ -171,6 +171,8 @@ pub struct App {
     pub plugin_widgets: Vec<tb_plugin::manifest::Plugin>,
     /// Plugins with palette entries (any kind), for the palette.
     pub palette_plugins: Vec<tb_plugin::manifest::Plugin>,
+    /// Enabled plugins with a `[block_action]` (the buttons on blocks).
+    pub block_plugins: Vec<tb_plugin::manifest::Plugin>,
     /// Layout templates (from `[layouts.*]`), in name order.
     pub layouts: Vec<layouts::LayoutDef>,
     layout_undo: Option<layouts::LayoutDef>,
@@ -332,6 +334,7 @@ impl App {
             widgets: HashMap::new(),
             plugin_widgets: Vec::new(),
             palette_plugins: Vec::new(),
+            block_plugins: Vec::new(),
             invocations: Vec::new(),
             layouts: Vec::new(),
             layout_undo: None,
@@ -459,6 +462,7 @@ impl App {
         let pane = TerminalPane::spawn(id, self.grid, cwd, &ctx)?;
         log::info!("pane {id}: shell pid {}", pane.shell_pid());
         self.panes.insert(id, pane);
+        self.sync_block_actions();
         self.last_terminal = id;
         Ok(id)
     }
@@ -653,6 +657,7 @@ impl App {
                 | Action::FilterLines
                 | Action::SelectPrevBlock
                 | Action::SelectNextBlock
+                | Action::BlockPlugin(_)
         );
         if terminal_only && !self.panes.contains_key(&self.focused_id()) {
             return false;
@@ -759,6 +764,16 @@ impl App {
                     Some(Overlay::Layouts(_)) => None,
                     _ => Some(Overlay::Layouts(layouts::LayoutsUi::default())),
                 };
+            }
+            Action::BlockPlugin(n) => {
+                let id = self.focused_id();
+                let block = self.panes.get(&id).and_then(|p| p.ui.current_block(&p.term().session));
+                match block {
+                    Some(b) => {
+                        self.run_block_plugin(id, b, n as usize);
+                    }
+                    None => self.toast("no block to run it on".into(), false),
+                }
             }
             Action::TabMenu => {
                 self.overlay = match &self.overlay {

@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use tb_plugin::host::{Event, Instance};
-use tb_plugin::protocol::{HostMsg, PaneSize, ThemeInfo};
+use tb_layout::PaneId;
+use tb_plugin::protocol::{BlockInfo, HostMsg, PaneSize, Target, ThemeInfo};
 
 use crate::palette::{Item, Then};
 use crate::{App, Overlay};
@@ -26,6 +27,8 @@ pub struct Invocation {
     hello: bool,
     started: Instant,
     stop_at: Instant,
+    /// A block action: the pane and block it answers for, and what the plugin is shown.
+    block: Option<(PaneId, u64, BlockInfo)>,
 }
 
 impl App {
@@ -54,6 +57,7 @@ impl App {
                     hello: false,
                     started: now,
                     stop_at: now + if two_step { CHOOSE_WITHIN } else { HELLO_WITHIN + ACT_WITHIN },
+                    block: None,
                 });
                 Some(self.inv_seq)
             }
@@ -62,6 +66,61 @@ impl App {
                 None
             }
         }
+    }
+
+    /// A plugin's block action was clicked: start its process and hand it the block.
+    pub(crate) fn run_block_plugin(&mut self, pane: PaneId, block: u64, idx: usize) -> bool {
+        let Some(p) = self.block_plugins.get(idx).cloned() else { return false };
+        let Some(def) = p.manifest.block_action.clone() else { return false };
+        let info = {
+            let Some(pp) = self.panes.get(&pane) else { return false };
+            let t = pp.term();
+            let Some(b) = t.session.blocks.iter().find(|b| b.id == block) else { return false };
+            let mut output = b.out.plain_text();
+            if output.len() > 256 * 1024 {
+                let mut cut = 256 * 1024;
+                while !output.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                output.truncate(cut);
+            }
+            BlockInfo { command: b.command.clone(), output, exit: b.exit }
+        };
+        let init = HostMsg::Init {
+            protocol: 1,
+            pane: PaneSize { cols: 60, rows: 20 },
+            theme: ThemeInfo { dark: !self.tokens.light },
+            config: serde_json::to_value(&p.manifest.config).unwrap_or_default(),
+        };
+        let name = p.manifest.name.clone();
+        match Instance::spawn_notify(&p, &init, Some(self.wake.clone())) {
+            Ok(inst) => {
+                self.inv_seq += 1;
+                let now = Instant::now();
+                self.invocations.push(Invocation {
+                    id: self.inv_seq,
+                    plugin: name.clone(),
+                    entry: def.label.clone(),
+                    inst,
+                    hello: false,
+                    started: now,
+                    stop_at: now + HELLO_WITHIN + ACT_WITHIN,
+                    block: Some((pane, block, info)),
+                });
+                if let Some(pp) = self.panes.get_mut(&pane) {
+                    pp.ui.results.insert(
+                        block,
+                        crate::view::BlockResult {
+                            plugin: name,
+                            label: def.label,
+                            view: tb_plugin::ViewNode::Text { value: "running…".into(), tone: Some(tb_plugin::Tone::Dim), size: None },
+                        },
+                    );
+                }
+            }
+            Err(e) => self.toast(format!("{name}: cannot start `{}`: {e}", p.manifest.command.join(" ")), true),
+        }
+        true
     }
 
     /// The user picked a choice: send it to the process that offered it.
@@ -98,7 +157,18 @@ impl App {
                 match ev {
                     Event::Hello => {
                         inv.hello = true;
-                        inv.inst.send(&HostMsg::Invoke { action: inv.entry.clone(), block: None, arg: None });
+                        let block = inv.block.as_ref().map(|(_, _, info)| info.clone());
+                        inv.inst.send(&HostMsg::Invoke { action: inv.entry.clone(), block, arg: None });
+                    }
+                    // A block action's answer goes under its block; the process is done.
+                    Event::Render { view, target: Target::Block } => {
+                        if let Some((pane, block, _)) = inv.block.clone()
+                            && let Some(p) = self.panes.get_mut(&pane)
+                        {
+                            p.ui.results.insert(block, crate::view::BlockResult { plugin: inv.plugin.clone(), label: inv.entry.clone(), view });
+                            redraw = true;
+                        }
+                        done = true;
                     }
                     Event::Choices(items) => {
                         let items: Vec<Item> = items
@@ -128,6 +198,20 @@ impl App {
             let late = !inv.hello && now >= inv.started + HELLO_WITHIN;
             if late {
                 self.toast(format!("{}: no hello within 5 s: the palette entry did nothing", inv.plugin), true);
+            }
+            if (late || now >= inv.stop_at || done)
+                && let Some((pane, block, _)) = &inv.block
+                && let Some(p) = self.panes.get_mut(pane)
+                && p.ui.results.get(block).is_some_and(|r| r.plugin == inv.plugin && r.view.text().trim() == "running…")
+            {
+                p.ui.results.insert(
+                    *block,
+                    crate::view::BlockResult {
+                        plugin: inv.plugin.clone(),
+                        label: inv.entry.clone(),
+                        view: tb_plugin::ViewNode::Text { value: format!("{} did not answer", inv.plugin), tone: Some(tb_plugin::Tone::Warn), size: None },
+                    },
+                );
             }
             if done || late || now >= inv.stop_at {
                 if let Some(Overlay::Palette(p)) = &mut self.overlay

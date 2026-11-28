@@ -148,6 +148,18 @@ impl App {
             v.push(self.item("blocks & search", "Fold / unfold current block", "fold_block"));
             v.push(self.item("blocks & search", "Auto-fold: toggle", "auto_fold"));
             v.push(self.item("blocks & search", "Clear blocks", "clear_blocks"));
+            for (i, pl) in self.block_plugins.iter().enumerate() {
+                if let Some(b) = &pl.manifest.block_action {
+                    v.push(Item {
+                        grp: "blocks & search".into(),
+                        src: pl.manifest.name.clone(),
+                        label: format!("Block: {}", b.label),
+                        hint: format!("{} · on the current block", pl.manifest.display_title()),
+                        key: String::new(),
+                        then: Then::Run(Action::BlockPlugin(i as u16)),
+                    });
+                }
+            }
         }
         v.push(self.item("look", "Theme drawer", "theme_drawer"));
         v.push(Item { grp: "look".into(), src: "tblocked".into(), label: "Theme: switch preset…".into(), hint: String::new(), key: String::new(), then: Then::Next(StageKind::Presets) });

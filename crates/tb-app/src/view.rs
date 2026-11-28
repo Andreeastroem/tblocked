@@ -183,8 +183,27 @@ pub enum ScrollTarget {
     Line(u64, i32),
 }
 
+/// What a plugin's block action answered, shown under the block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockResult {
+    pub plugin: String,
+    pub label: String,
+    pub view: tb_plugin::ViewNode,
+}
+
+/// A plugin's block-action button, as the block list needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockActionDef {
+    pub label: String,
+    pub when: tb_plugin::manifest::When,
+}
+
 #[derive(Clone, Debug)]
 pub struct PaneUi {
+    /// Plugin block-action buttons (synced by the app when plugins change).
+    pub block_actions: Vec<BlockActionDef>,
+    /// Plugin results shown under blocks.
+    pub results: HashMap<u64, BlockResult>,
     /// Fold long outputs automatically (⇧⌘., the header toggle).
     pub auto_fold: bool,
     pub blocks: HashMap<u64, BlockUi>,
@@ -200,6 +219,8 @@ pub struct PaneUi {
 impl Default for PaneUi {
     fn default() -> Self {
         PaneUi {
+            block_actions: Vec::new(),
+            results: HashMap::new(),
             auto_fold: true,
             blocks: HashMap::new(),
             selected: None,
@@ -271,6 +292,9 @@ impl PaneUi {
 
     /// Drop state of blocks that are gone (evicted, ⌘K).
     pub fn prune(&mut self, s: &Session) {
+        if self.results.len() > 0 && self.results.keys().any(|id| !s.blocks.iter().any(|b| b.id == *id)) {
+            self.results.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));
+        }
         if self.blocks.len() > s.blocks.len() {
             self.blocks.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));
         }

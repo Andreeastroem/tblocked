@@ -34,6 +34,8 @@ pub enum BlockAction {
     CopyOutput,
     CopyCommand,
     Rerun,
+    /// A plugin's block action (an index into the enabled `block_action` plugins).
+    Plugin(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub enum BlockPart {
     /// The "··· N lines folded" or "folded · N lines" row.
     FoldRow,
     Action(BlockAction),
+    /// ✕ on a plugin's result under the block.
+    CloseResult,
 }
 
 /// Controls of the search bar (FEATURES §4).

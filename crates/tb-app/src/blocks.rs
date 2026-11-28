@@ -354,6 +354,19 @@ impl App {
 
     // ------------------------------------------------------------ block actions
 
+    /// Give every pane the current plugin block-action buttons.
+    pub(crate) fn sync_block_actions(&mut self) {
+        let defs: Vec<crate::view::BlockActionDef> = self
+            .block_plugins
+            .iter()
+            .filter_map(|p| p.manifest.block_action.as_ref())
+            .map(|b| crate::view::BlockActionDef { label: b.label.clone(), when: b.when })
+            .collect();
+        for p in self.panes.values_mut() {
+            p.ui.block_actions = defs.clone();
+        }
+    }
+
     pub fn block_action(&mut self, id: PaneId, block: u64, action: BlockAction) -> bool {
         let Some(p) = self.panes.get_mut(&id) else { return false };
         let (command, output) = {
@@ -377,6 +390,7 @@ impl App {
                 u.collapsed = !u.collapsed;
             }
             BlockAction::FilterLines => return self.open_line_filter(id, Some(block)),
+            BlockAction::Plugin(i) => return self.run_block_plugin(id, block, i as usize),
         }
         true
     }
@@ -816,6 +830,10 @@ impl App {
                         true
                     }
                     BlockPart::Action(a) => self.block_action(p, b, a),
+                    BlockPart::CloseResult => {
+                        self.panes.get_mut(&p)?.ui.results.remove(&b);
+                        true
+                    }
                 }
             }
             Hit::HiddenRun(p) => {

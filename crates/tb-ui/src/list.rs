@@ -63,6 +63,8 @@ pub(crate) enum Kind {
     NoLines,
     Strip,
     Live(usize),
+    /// A plugin result: its rows (the first is the label).
+    Result(f32),
 }
 
 #[derive(Clone, Debug)]
@@ -111,12 +113,24 @@ enum Seg<'a> {
     Collapsed(usize),
     NoLines,
     Live(u32),
+    /// A plugin's answer under the block: a label row, then the view.
+    Result(f32),
+}
+
+/// Rows a plugin's result takes: a label row plus its view (at most 40 rows).
+fn result_rows(view: &tb_plugin::ViewNode, c: &ListCtx, cols: u16) -> f32 {
+    let t = Tones::sizing();
+    let ctx = crate::viewdraw::ViewCtx { t: &t, cell: c.cell, small: c.small, scale: c.scale, pointer: (-1.0, -1.0) };
+    let area = Rect::new(0.0, 0.0, cols.saturating_sub(NUM_CELLS) as f32 * c.cell.width, 1.0e6);
+    let h = crate::viewdraw::draw(view, area, 0.0, &ctx).height;
+    1.0 + (h / c.cell.height).ceil().min(40.0)
 }
 
 fn seg_rows(seg: &Seg, out: &FrozenLines, cols: u16) -> f32 {
     match seg {
         Seg::Header | Seg::Strip | Seg::Fold(_) | Seg::Collapsed(_) | Seg::NoLines => 1.0,
         Seg::Cmd(n) | Seg::Live(n) => *n as f32,
+        Seg::Result(n) => *n,
         Seg::All => out.rows(cols) as f32,
         Seg::Range(a, b) => (out.rows_before(cols, *b) - out.rows_before(cols, *a)) as f32,
         Seg::Shown(lines, c) => {
@@ -134,7 +148,7 @@ fn seg_rows(seg: &Seg, out: &FrozenLines, cols: u16) -> f32 {
     }
 }
 
-fn segs<'a>(b: &Block, ui: &'a PaneUi, s: &Session, cols: u16, threshold: usize) -> Vec<Seg<'a>> {
+fn segs<'a>(b: &Block, ui: &'a PaneUi, s: &Session, cols: u16, threshold: usize, c: &ListCtx) -> Vec<Seg<'a>> {
     let mut v = vec![Seg::Header];
     if b.kind == BlockKind::Command {
         v.push(Seg::Cmd(wrap(&b.command, cols as usize - 2).len() as u32));
@@ -155,6 +169,9 @@ fn segs<'a>(b: &Block, ui: &'a PaneUi, s: &Session, cols: u16, threshold: usize)
         v.push(Seg::Range(n - FOLD_TAIL, n));
     } else if n > 0 {
         v.push(Seg::All);
+    }
+    if let Some(r) = ui.results.get(&b.id) {
+        v.push(Seg::Result(result_rows(&r.view, c, cols)));
     }
     if b.live && !s.emu.modes().alt_screen {
         v.push(Seg::Live(s.emu.used_rows() as u32));
@@ -252,7 +269,7 @@ pub(crate) fn plan(pane: &tb_app::TerminalPane, s: &Session, list: Rect, clip: R
             total += 1.0 + BLOCK_GAP;
             hidden_run = 0;
         }
-        let sg = segs(b, ui, s, cols, c.threshold);
+        let sg = segs(b, ui, s, cols, c.threshold, c);
         let h: f32 = sg.iter().map(|g| seg_rows(g, &b.out, cols)).sum();
         items.push((Item::Block(i, h), total));
         total += h + BLOCK_GAP;
@@ -472,6 +489,11 @@ fn emit(
             p.hits.push((Rect::new(list.x, sy, list.w, ch), Hit::Block(c.id, b.id, BlockPart::FoldRow)));
         }
         Seg::NoLines => p.rows.push(Row { y: sy, b: i, kind: Kind::NoLines }),
+        Seg::Result(n) => {
+            p.rows.push(Row { y: sy, b: i, kind: Kind::Result(*n) });
+            let w = (3.0 * c.small.width).round();
+            p.hits.push((Rect::new(list.x + list.w - w, sy, w, ch), Hit::Block(c.id, b.id, BlockPart::CloseResult)));
+        }
         Seg::Live(n) => {
             p.rows.push(Row { y: sy, b: i, kind: Kind::Live(*n as usize) });
             p.screen_origin = Some((list.x, sy));
@@ -556,24 +578,51 @@ fn cell_rects(start: u32, end: u32, cols: u16, y: f32, x0: f32, cell: CellMetric
     v
 }
 
+/// Whether a plugin's block action shows on this block. `output_is_json` is a cheap check
+/// (the output starts with `{`/`[` and ends with `}`/`]`); the plugin does the real parsing.
+fn plugin_action_applies(b: &Block, when: tb_plugin::manifest::When) -> bool {
+    use tb_plugin::manifest::When;
+    match when {
+        When::Always => true,
+        When::ExitNonzero => b.exit.is_some_and(|c| c != 0),
+        When::OutputIsJson => {
+            let n = b.out.len();
+            if n == 0 {
+                return false;
+            }
+            let first = (0..n).map(|i| b.out.line_text(i).trim()).find(|l| !l.is_empty()).unwrap_or("");
+            let last = (0..n).rev().map(|i| b.out.line_text(i).trim()).find(|l| !l.is_empty()).unwrap_or("");
+            (first.starts_with('{') || first.starts_with('[')) && (last.ends_with('}') || last.ends_with(']'))
+        }
+    }
+}
+
 /// The buttons of a block header, right-aligned at `right` (FEATURES §3): (action, rect,
 /// label), left to right.
-pub(crate) fn block_buttons(b: &Block, ui: &PaneUi, right: f32, y: f32, c: &ListCtx) -> Vec<(BlockAction, Rect, &'static str)> {
+pub(crate) fn block_buttons(b: &Block, ui: &PaneUi, right: f32, y: f32, c: &ListCtx) -> Vec<(BlockAction, Rect, String)> {
     let m = c.small;
     let s = c.scale;
     let n = b.out.len();
-    let mut items: Vec<(BlockAction, &'static str)> = Vec::new();
+    let mut items: Vec<(BlockAction, String)> = Vec::new();
     if n > 0 && !b.live {
-        items.push((BlockAction::FilterLines, "filter lines"));
+        items.push((BlockAction::FilterLines, "filter lines".into()));
     }
     if n > 0 {
-        items.push((BlockAction::Fold, if ui.collapsed(b.id) { "unfold" } else { "fold" }));
-        items.push((BlockAction::CopyOutput, "copy"));
+        items.push((BlockAction::Fold, if ui.collapsed(b.id) { "unfold" } else { "fold" }.into()));
+        items.push((BlockAction::CopyOutput, "copy".into()));
     }
     if b.kind == BlockKind::Command {
-        items.push((BlockAction::CopyCommand, "copy cmd"));
+        items.push((BlockAction::CopyCommand, "copy cmd".into()));
         if !b.live {
-            items.push((BlockAction::Rerun, "re-run"));
+            items.push((BlockAction::Rerun, "re-run".into()));
+        }
+        // Plugin actions (FEATURES §8.4): on finished blocks that match their `when`.
+        if !b.live {
+            for (i, d) in ui.block_actions.iter().enumerate() {
+                if plugin_action_applies(b, d.when) {
+                    items.push((BlockAction::Plugin(i as u16), d.label.clone()));
+                }
+            }
         }
     }
     let ch = c.cell.height;
@@ -582,7 +631,7 @@ pub(crate) fn block_buttons(b: &Block, ui: &PaneUi, right: f32, y: f32, c: &List
     let mut x = right;
     let mut out = Vec::new();
     for (a, label) in items.into_iter().rev() {
-        let w = (width(label) as f32 * m.width + 12.0 * s).round();
+        let w = (width(&label) as f32 * m.width + 12.0 * s).round();
         x -= w;
         out.push((a, Rect::new(x, by, w, bh), label));
         x -= 2.0 * s;
@@ -650,7 +699,7 @@ fn draw_header(p: &mut Painter, b: &Block, ui: &PaneUi, x0: f32, y: f32, max_x: 
     }
 }
 
-fn draw_buttons(layer: &mut Layer, buttons: &[(BlockAction, Rect, &'static str)], c: &ListCtx, pointer: (f32, f32), t: &Tones, bg: Rgba) {
+fn draw_buttons(layer: &mut Layer, buttons: &[(BlockAction, Rect, String)], c: &ListCtx, pointer: (f32, f32), t: &Tones, bg: Rgba) {
     let Some(first) = buttons.first() else { return };
     let s = c.scale;
     let last = buttons.last().unwrap().1;
@@ -721,6 +770,7 @@ pub(crate) fn draw(
     };
 
     let mut button_layers: Vec<(u64, f32)> = Vec::new();
+    let mut result_views: Vec<(Rect, tb_plugin::ViewNode)> = Vec::new();
     for row in &plan.rows {
         let b = &s.blocks[row.b];
         let y = row.y;
@@ -821,6 +871,18 @@ pub(crate) fn draw(
                 small_text(&mut p.layer, c.small, x0, ty, "no matching lines", t.dim, list.w);
             }
             Kind::Strip => {}
+            Kind::Result(n) => {
+                if let Some(r) = ui.results.get(&b.id) {
+                    let ty = y + ((ch - c.small.height) / 2.0).round();
+                    p.layer.quads.push(Quad::rounded(Rect::new(x0, y + 2.0 * sc, list.w, n * ch - 4.0 * sc), t.k.editor_bg, 5.0 * sc));
+                    let x = small_text(&mut p.layer, c.small, x0 + 8.0 * sc, ty, &format!("⬡ {} · {}", r.plugin, r.label), t.accent, list.w);
+                    let _ = x;
+                    let cx = max_x - (3.0 * c.small.width).round() + c.small.width;
+                    small_text(&mut p.layer, c.small, cx, ty, "✕", t.dim, c.small.width * 2.0);
+                    let area = Rect::new(x0 + NUM_CELLS as f32 * cw, y + ch, (list.w - NUM_CELLS as f32 * cw).max(0.0), (n - 1.0) * ch);
+                    result_views.push((area, r.view.clone()));
+                }
+            }
             Kind::Live(n) => {
                 let cur = if pane.mode == InputMode::Running { c.cursor } else { None };
                 draw_grid(&mut p, &s.emu, (x0, y), *n, cur, t);
@@ -842,6 +904,11 @@ pub(crate) fn draw(
         draw_grid(&mut p, &s.emu, o, s.emu.content_rows(), c.cursor, t);
     }
     let mut layers = vec![p.layer];
+    for (area, view) in &result_views {
+        let ctx = crate::viewdraw::ViewCtx { t, cell, small: c.small, scale: sc, pointer: (-1.0, -1.0) };
+        let out = crate::viewdraw::draw(view, *area, 0.0, &ctx);
+        layers.push(out.layers.into_iter().next().unwrap_or_default());
+    }
 
     // Above the list: line-filter strips, block buttons, the pinned header, markers.
     let mut top = Layer { clip: Some(Rect::new(clip.x, list.y, clip.w, list.h)), ..Default::default() };
