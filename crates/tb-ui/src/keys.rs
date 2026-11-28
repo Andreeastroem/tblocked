@@ -65,10 +65,24 @@ pub(crate) fn draw(l: &KeysLayout, t: &Tones, w: &Window) -> Vec<Layer> {
     let mut fg = Layer { clip: Some(l.panel), ..Default::default() };
     let mut x = l.title.0;
     for ch in "Keybindings".chars() {
-        fg.glyphs.push(CellGlyph { x, y: l.title.1, ch, style: FontStyle { bold: true, small: true, italic: false }, color: t.fg });
+        fg.glyphs.push(CellGlyph {
+            x,
+            y: l.title.1,
+            ch,
+            style: FontStyle { bold: true, small: true, italic: false },
+            color: t.fg,
+        });
         x += m.width;
     }
-    small_text(&mut fg, m, x + 2.0 * m.width, l.title.1, "esc closes · your [keys] overrides are shown", t.dim, l.panel.w);
+    small_text(
+        &mut fg,
+        m,
+        x + 2.0 * m.width,
+        l.title.1,
+        "esc closes · your [keys] overrides are shown",
+        t.dim,
+        l.panel.w,
+    );
     for (i, (r, k, d)) in l.rows.iter().enumerate() {
         if i % 2 == 1 {
             fg.quads.push(Quad::rounded(*r, t.hover, 4.0 * s));

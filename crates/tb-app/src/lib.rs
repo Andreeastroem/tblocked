@@ -11,11 +11,11 @@ pub mod field;
 pub mod geom;
 pub mod input;
 pub mod invoke;
-pub mod manager;
 pub mod keyhelp;
-pub mod layouts;
-pub mod palette;
 pub mod keys;
+pub mod layouts;
+pub mod manager;
+pub mod palette;
 pub mod session;
 pub mod tablesort;
 pub mod terminal;
@@ -47,8 +47,8 @@ pub use geom::{
 };
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
 pub use terminal::{Counters, InputMode, TerminalPane};
-pub use widgets::{Source, Status as WidgetStatus, WidgetPane};
 pub use theme_edit::{ColorField, SliderField, ThemeEditor, ThemeHit};
+pub use widgets::{Source, Status as WidgetStatus, WidgetPane};
 
 /// `~/…` for paths under home.
 pub fn short_path(p: &Path) -> String {
@@ -419,7 +419,11 @@ impl App {
         for t in &file.tabs {
             let mut failed = false;
             let tree = Tree::from_spec(&t.root, &mut |leaf: &LeafSpec| {
-                match (leaf.kind.as_str(), leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name), leaf.plugin.as_deref()) {
+                match (
+                    leaf.kind.as_str(),
+                    leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name),
+                    leaf.plugin.as_deref(),
+                ) {
                     ("widget", Some(k), _) => return self.make_widget(Source::Builtin(k)),
                     ("plugin", _, Some(n)) => return self.make_widget(Source::Plugin(n.to_string())),
                     ("manager", ..) => return self.make_widget(Source::Manager),
@@ -662,7 +666,8 @@ impl App {
                 | Action::BlockPlugin(_)
         );
         // ⌘F, ⌘G and ⇧⌘G also work in widget, plugin and manager panes (§14.3).
-        let find_in_widget = matches!(action, Action::Search | Action::FindNext | Action::FindPrev) && self.widgets.contains_key(&self.focused_id());
+        let find_in_widget = matches!(action, Action::Search | Action::FindNext | Action::FindPrev)
+            && self.widgets.contains_key(&self.focused_id());
         if find_in_widget {
             let id = self.focused_id();
             self.overlay = None;
@@ -997,7 +1002,11 @@ impl App {
         let Some(path) = self.config_path.clone() else { return };
         let old = std::fs::read_to_string(&path).unwrap_or_default();
         let themed = tb_config::with_theme(&old, &self.config.theme).and_then(|t| {
-            if std::mem::take(&mut self.font_dirty) { tb_config::with_font_size(&t, self.config.general.font_size) } else { Ok(t) }
+            if std::mem::take(&mut self.font_dirty) {
+                tb_config::with_font_size(&t, self.config.general.font_size)
+            } else {
+                Ok(t)
+            }
         });
         match themed {
             Ok(text) => match tb_config::write_atomic(&path, text.as_bytes()) {
@@ -1112,7 +1121,9 @@ impl App {
 
     /// Keys while a colour is being typed. Returns None if not consumed.
     fn color_key(&mut self, key: &Key, text: Option<&str>, mods: &Mods) -> Option<bool> {
-        let Some(Overlay::Theme(ThemeEditor { editing: Some((field, buf)), .. })) = &mut self.overlay else { return None };
+        let Some(Overlay::Theme(ThemeEditor { editing: Some((field, buf)), .. })) = &mut self.overlay else {
+            return None;
+        };
         let field = *field;
         if mods.cmd {
             return None;
@@ -1607,17 +1618,31 @@ impl App {
                 session::SessionTab {
                     name: t.name.clone(),
                     focused: leaves.iter().position(|&p| p == t.focused).unwrap_or(0),
-                    root: t.tree.to_spec(&mut |id| if let Some(w) = self.widgets.get(&id) {
-                        match &w.source {
-                            Source::Builtin(k) => LeafSpec { kind: "widget".into(), widget: Some(k.name().into()), ..Default::default() },
-                            Source::Plugin(n) => LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() },
-                            Source::Manager => LeafSpec { kind: "manager".into(), ..Default::default() },
+                    root: t.tree.to_spec(&mut |id| {
+                        if let Some(w) = self.widgets.get(&id) {
+                            match &w.source {
+                                Source::Builtin(k) => LeafSpec {
+                                    kind: "widget".into(),
+                                    widget: Some(k.name().into()),
+                                    ..Default::default()
+                                },
+                                Source::Plugin(n) => {
+                                    LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() }
+                                }
+                                Source::Manager => LeafSpec { kind: "manager".into(), ..Default::default() },
+                            }
+                        } else {
+                            LeafSpec {
+                                kind: "terminal".into(),
+                                cwd: self
+                                    .panes
+                                    .get(&id)
+                                    .and_then(|p| p.cwd.as_deref())
+                                    .map(|c| session::contract(c, &home)),
+                                ..Default::default()
+                            }
                         }
-                    } else { LeafSpec {
-                        kind: "terminal".into(),
-                        cwd: self.panes.get(&id).and_then(|p| p.cwd.as_deref()).map(|c| session::contract(c, &home)),
-                        ..Default::default()
-                    } }),
+                    }),
                 }
             })
             .collect();
@@ -1636,10 +1661,20 @@ impl App {
         let toast = self.toasts.iter().map(|t| t.until).min();
         let panes = self.panes.values().filter_map(|p| p.next_deadline()).min();
         let widgets = self.widgets_deadline();
-        [blink, anim, toast, panes, widgets, self.config_reload_at, self.plugins_reload_at, self.theme_write_at, self.session_save_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            blink,
+            anim,
+            toast,
+            panes,
+            widgets,
+            self.config_reload_at,
+            self.plugins_reload_at,
+            self.theme_write_at,
+            self.session_save_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Run due timers. Returns true if a redraw is due.

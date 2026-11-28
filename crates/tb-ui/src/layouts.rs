@@ -35,7 +35,11 @@ pub(crate) fn controls(app: &App, r: Rect, w: &Window) -> Vec<Control> {
     let mut y = r.y + pad;
     out.push(Control { rect: Rect::new(x0, y, inner_w, row), hit: None, part: Part::Title });
     let cb = (24.0 * s).round();
-    out.push(Control { rect: Rect::new(r.x + r.w - pad - cb, y + ((row - cb) / 2.0).round(), cb, cb), hit: Some(LayoutsHit::Close), part: Part::Button("✕", false) });
+    out.push(Control {
+        rect: Rect::new(r.x + r.w - pad - cb, y + ((row - cb) / 2.0).round(), cb, cb),
+        hit: Some(LayoutsHit::Close),
+        part: Part::Button("✕", false),
+    });
     y += row + 6.0 * s;
     let bottom = r.y + r.h - pad - row - m.height * 2.0 - 8.0 * s;
     let card_h = (m.height * 2.0 + 18.0 * s).round().max((44.0 * s).round());
@@ -46,7 +50,11 @@ pub(crate) fn controls(app: &App, r: Rect, w: &Window) -> Vec<Control> {
         if y + card_h > bottom {
             break;
         }
-        out.push(Control { rect: Rect::new(x0, y, inner_w, card_h), hit: Some(LayoutsHit::Card(i)), part: Part::Card(i) });
+        out.push(Control {
+            rect: Rect::new(x0, y, inner_w, card_h),
+            hit: Some(LayoutsHit::Card(i)),
+            part: Part::Card(i),
+        });
         y += card_h + 4.0 * s;
         if i == ui.sel {
             // Buttons of the selected card, then its TOML.
@@ -63,7 +71,11 @@ pub(crate) fn controls(app: &App, r: Rect, w: &Window) -> Vec<Control> {
                     x = x0;
                     y += bh + 4.0 * s;
                 }
-                out.push(Control { rect: Rect::new(x, y, bw, bh), hit: Some(hit), part: Part::Button(label, hit == LayoutsHit::Delete(i)) });
+                out.push(Control {
+                    rect: Rect::new(x, y, bw, bh),
+                    hit: Some(hit),
+                    part: Part::Button(label, hit == LayoutsHit::Delete(i)),
+                });
                 x += bw + 4.0 * s;
             }
             y += bh + 6.0 * s;
@@ -132,14 +144,30 @@ pub(crate) fn draw(app: &App, r: Rect, t: &Tones, small: CellMetrics, cell: Cell
             Part::Title => {
                 let mut x = rect.x;
                 for ch in "Layouts".chars() {
-                    l.glyphs.push(tb_scene::CellGlyph { x, y: mid, ch, style: tb_scene::FontStyle { bold: true, small: true, italic: false }, color: t.fg });
+                    l.glyphs.push(tb_scene::CellGlyph {
+                        x,
+                        y: mid,
+                        ch,
+                        style: tb_scene::FontStyle { bold: true, small: true, italic: false },
+                        color: t.fg,
+                    });
                     x += m.width;
                 }
             }
             Part::Card(i) => {
                 let def: &LayoutDef = &app.layouts[i];
                 let on = i == ui.sel;
-                l.quads.push(Quad::rounded(rect, if on { t.accent.with_alpha(0.16) } else if hover(rect) { t.hover } else { t.hover.with_alpha(t.hover.a * 0.5) }, 6.0 * s));
+                l.quads.push(Quad::rounded(
+                    rect,
+                    if on {
+                        t.accent.with_alpha(0.16)
+                    } else if hover(rect) {
+                        t.hover
+                    } else {
+                        t.hover.with_alpha(t.hover.a * 0.5)
+                    },
+                    6.0 * s,
+                ));
                 let th = Rect::new(rect.x + 8.0 * s, rect.y + 8.0 * s, (56.0 * s).round(), rect.h - 16.0 * s);
                 l.quads.push(Quad::rounded(th, t.ink.with_alpha(0.06), 3.0 * s));
                 thumb(&mut l, &def.root, th, t, s);
@@ -157,20 +185,49 @@ pub(crate) fn draw(app: &App, r: Rect, t: &Tones, small: CellMetrics, cell: Cell
             }
             Part::Button(label, danger) => {
                 let hot = hover(rect);
-                let star_on = label == "★" && c.hit.is_some_and(|h| matches!(h, LayoutsHit::Star(i) if app.layouts[i].name == startup));
+                let star_on = label == "★"
+                    && c.hit.is_some_and(|h| matches!(h, LayoutsHit::Star(i) if app.layouts[i].name == startup));
                 l.quads.push(Quad::rounded(rect, if hot { t.hover.with_alpha(0.2) } else { t.hover }, 5.0 * s));
-                let color = if danger { t.err } else if star_on { t.warn } else if hot { t.fg } else { t.dim };
+                let color = if danger {
+                    t.err
+                } else if star_on {
+                    t.warn
+                } else if hot {
+                    t.fg
+                } else {
+                    t.dim
+                };
                 let lw = width(label) as f32 * m.width;
-                small_text(&mut l, m, rect.x + ((rect.w - lw) / 2.0).round(), rect.y + ((rect.h - m.height) / 2.0).round(), label, color, rect.w);
+                small_text(
+                    &mut l,
+                    m,
+                    rect.x + ((rect.w - lw) / 2.0).round(),
+                    rect.y + ((rect.h - m.height) / 2.0).round(),
+                    label,
+                    color,
+                    rect.w,
+                );
             }
             Part::Preview(lines) => {
                 l.quads.push(Quad::rounded(rect, t.k.editor_bg, 5.0 * s));
                 for (k, text) in lines.iter().enumerate() {
-                    small_text(&mut l, m, rect.x + 6.0 * s, rect.y + 4.0 * s + k as f32 * m.height, text, t.dim, rect.w - 12.0 * s);
+                    small_text(
+                        &mut l,
+                        m,
+                        rect.x + 6.0 * s,
+                        rect.y + 4.0 * s + k as f32 * m.height,
+                        text,
+                        t.dim,
+                        rect.w - 12.0 * s,
+                    );
                 }
             }
             Part::Save => {
-                l.quads.push(Quad::rounded(rect, if hover(rect) { t.accent.with_alpha(0.3) } else { t.accent.with_alpha(0.18) }, 6.0 * s));
+                l.quads.push(Quad::rounded(
+                    rect,
+                    if hover(rect) { t.accent.with_alpha(0.3) } else { t.accent.with_alpha(0.18) },
+                    6.0 * s,
+                ));
                 let label = "＋ save this tab as a layout…";
                 let lw = width(label) as f32 * m.width;
                 small_text(&mut l, m, rect.x + ((rect.w - lw) / 2.0).round(), mid, label, t.fg, rect.w);

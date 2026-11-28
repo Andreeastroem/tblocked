@@ -179,11 +179,7 @@ impl Manifest {
 
     pub fn parse(text: &str) -> Result<Manifest, Vec<Problem>> {
         let de = toml::de::Deserializer::parse(text).map_err(|e| {
-            vec![Problem {
-                path: "plugin.toml".into(),
-                error: e.to_string(),
-                hint: "fix the TOML syntax".into(),
-            }]
+            vec![Problem { path: "plugin.toml".into(), error: e.to_string(), hint: "fix the TOML syntax".into() }]
         })?;
         let m: Manifest = serde_path_to_error::deserialize(de).map_err(|e| {
             vec![Problem {
@@ -198,9 +194,8 @@ impl Manifest {
 
     pub fn validate(&self) -> Vec<Problem> {
         let mut p = vec![];
-        let mut bad = |path: &str, error: String, hint: &str| {
-            p.push(Problem { path: path.into(), error, hint: hint.into() })
-        };
+        let mut bad =
+            |path: &str, error: String, hint: &str| p.push(Problem { path: path.into(), error, hint: hint.into() });
         let name_ok = !self.name.is_empty()
             && self.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !name_ok {
@@ -209,43 +204,73 @@ impl Manifest {
         if self.protocol != crate::protocol::PROTOCOL {
             bad("protocol", format!("unsupported protocol {}", self.protocol), "set protocol = 1");
         }
-        let needs_process = self.kind == Kind::Widget
-            || self.block_action.is_some()
-            || !self.palette.is_empty();
+        let needs_process = self.kind == Kind::Widget || self.block_action.is_some() || !self.palette.is_empty();
         if self.command.is_empty() && needs_process {
             bad("command", "no command".into(), r#"set command = ["python3", "main.py"]"#);
         }
         for (i, t) in self.permissions.terminal.iter().enumerate() {
             if t != "run" {
-                bad(&format!("permissions.terminal[{i}]"), format!("unknown terminal permission \"{t}\""), r#"the only value is "run""#);
+                bad(
+                    &format!("permissions.terminal[{i}]"),
+                    format!("unknown terminal permission \"{t}\""),
+                    r#"the only value is "run""#,
+                );
             }
         }
         if self.kind == Kind::BlockAction && self.block_action.is_none() {
-            bad("block_action", "kind is block-action but [block_action] is missing".into(), r#"add [block_action] with label = "…" and when = "always""#);
+            bad(
+                "block_action",
+                "kind is block-action but [block_action] is missing".into(),
+                r#"add [block_action] with label = "…" and when = "always""#,
+            );
         }
         for (i, d) in self.decoration.iter().enumerate() {
             let built = regex_automata::meta::Regex::new(&d.regex);
             if let Err(e) = built {
-                bad(&format!("decoration[{i}].regex"), format!("invalid regex: {e}"), "fix the pattern (Rust regex syntax)");
+                bad(
+                    &format!("decoration[{i}].regex"),
+                    format!("invalid regex: {e}"),
+                    "fix the pattern (Rust regex syntax)",
+                );
             }
             if d.action.is_none() && d.count.is_none() {
-                bad(&format!("decoration[{i}]"), "a decoration needs `action` or `count`".into(), r#"add action = "open" or count = "error""#);
+                bad(
+                    &format!("decoration[{i}]"),
+                    "a decoration needs `action` or `count`".into(),
+                    r#"add action = "open" or count = "error""#,
+                );
             }
         }
         for (i, c) in self.chip.iter().enumerate() {
             if c.command.is_empty() {
-                bad(&format!("chip[{i}].command"), "no command".into(), r#"set command = ["git", "describe", "--tags"] (run in the pane's directory, no shell)"#);
+                bad(
+                    &format!("chip[{i}].command"),
+                    "no command".into(),
+                    r#"set command = ["git", "describe", "--tags"] (run in the pane's directory, no shell)"#,
+                );
             }
             if c.label.trim().is_empty() {
-                bad(&format!("chip[{i}].label"), "empty label".into(), "a short name, shown as the chip's tooltip and in the manager");
+                bad(
+                    &format!("chip[{i}].label"),
+                    "empty label".into(),
+                    "a short name, shown as the chip's tooltip and in the manager",
+                );
             }
         }
         for (i, d) in self.decoration.iter().enumerate() {
             if d.action.is_none() && d.count.is_none() {
-                bad(&format!("decoration[{i}]"), "does nothing".into(), r#"add action = "open" (matches become links) and/or count = "error" (a count in the block header)"#);
+                bad(
+                    &format!("decoration[{i}]"),
+                    "does nothing".into(),
+                    r#"add action = "open" (matches become links) and/or count = "error" (a count in the block header)"#,
+                );
             }
             if d.count.as_deref().is_some_and(|c| c.trim().is_empty()) {
-                bad(&format!("decoration[{i}].count"), "empty label".into(), r#"a word for the header badge, e.g. count = "error" shows "2 errors""#);
+                bad(
+                    &format!("decoration[{i}].count"),
+                    "empty label".into(),
+                    r#"a word for the header badge, e.g. count = "error" shows "2 errors""#,
+                );
             }
         }
         let mut ids = std::collections::HashSet::new();
@@ -296,7 +321,8 @@ mod tests {
         let m = Manifest::parse("name = \"a\"\ncommand = [\"x\"]\n").unwrap();
         assert_eq!(m.restart, Restart::OnFailure);
         assert!(!m.permissions.context);
-        let m = Manifest::parse(r#"
+        let m = Manifest::parse(
+            r#"
 name = "json-table"
 kind = "block-action"
 command = ["python3", "main.py"]
@@ -310,7 +336,9 @@ regex = "error"
 count = "error"
 [config]
 interval = 2
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         assert_eq!(m.permissions.exec, ["jq"]);
         assert_eq!(m.config["interval"].as_integer(), Some(2));
     }

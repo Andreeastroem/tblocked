@@ -6,8 +6,8 @@ use tb_scene::{CellGlyph, FontStyle, Quad, Rect, Rgba};
 use unicode_width::UnicodeWidthChar;
 
 use crate::Tones;
-use crate::pane::{Focus, PaneArea, PaneOut};
 use crate::paint::{Painter, short_path};
+use crate::pane::{Focus, PaneArea, PaneOut};
 
 /// Completion menu: rows shown at most.
 const MENU_ROWS: usize = 8;

@@ -5,8 +5,8 @@
 
 use std::time::{Duration, Instant};
 
-use tb_plugin::host::{Event, Instance};
 use tb_layout::PaneId;
+use tb_plugin::host::{Event, Instance};
 use tb_plugin::protocol::{BlockInfo, HostMsg, PaneSize, Target, ThemeInfo};
 
 use crate::palette::{Item, Then};
@@ -113,7 +113,11 @@ impl App {
                         crate::view::BlockResult {
                             plugin: name,
                             label: def.label,
-                            view: tb_plugin::ViewNode::Text { value: "running…".into(), tone: Some(tb_plugin::Tone::Dim), size: None },
+                            view: tb_plugin::ViewNode::Text {
+                                value: "running…".into(),
+                                tone: Some(tb_plugin::Tone::Dim),
+                                size: None,
+                            },
                         },
                     );
                 }
@@ -165,7 +169,10 @@ impl App {
                         if let Some((pane, block, _)) = inv.block.clone()
                             && let Some(p) = self.panes.get_mut(&pane)
                         {
-                            p.ui.results.insert(block, crate::view::BlockResult { plugin: inv.plugin.clone(), label: inv.entry.clone(), view });
+                            p.ui.results.insert(
+                                block,
+                                crate::view::BlockResult { plugin: inv.plugin.clone(), label: inv.entry.clone(), view },
+                            );
                             redraw = true;
                         }
                         done = true;
@@ -178,7 +185,10 @@ impl App {
                                 src: inv.plugin.clone(),
                                 hint: c.hint.unwrap_or_default(),
                                 key: String::new(),
-                                then: Then::PluginArg { inv: inv.id, value: c.value.unwrap_or_else(|| c.label.clone()) },
+                                then: Then::PluginArg {
+                                    inv: inv.id,
+                                    value: c.value.unwrap_or_else(|| c.label.clone()),
+                                },
                                 label: c.label,
                             })
                             .collect();
@@ -209,7 +219,11 @@ impl App {
                     crate::view::BlockResult {
                         plugin: inv.plugin.clone(),
                         label: inv.entry.clone(),
-                        view: tb_plugin::ViewNode::Text { value: format!("{} did not answer", inv.plugin), tone: Some(tb_plugin::Tone::Warn), size: None },
+                        view: tb_plugin::ViewNode::Text {
+                            value: format!("{} did not answer", inv.plugin),
+                            tone: Some(tb_plugin::Tone::Warn),
+                            size: None,
+                        },
                     },
                 );
             }

@@ -23,9 +23,18 @@ pub fn run(args: &[String]) -> i32 {
         let mut skip = false;
         let mut out = None;
         for w in &rest {
-            if skip { skip = false; continue }
-            if matches!(*w, "--lang" | "--soak" | "--seconds") { skip = true; continue }
-            if !w.starts_with("--") { out = Some(*w); break }
+            if skip {
+                skip = false;
+                continue;
+            }
+            if matches!(*w, "--lang" | "--soak" | "--seconds") {
+                skip = true;
+                continue;
+            }
+            if !w.starts_with("--") {
+                out = Some(*w);
+                break;
+            }
         }
         out
     };
@@ -71,8 +80,13 @@ pub fn run(args: &[String]) -> i32 {
                     match m {
                         Ok(m) => println!("{:<20} {:?} {}", m.name, m.kind, m.version.as_deref().unwrap_or("")),
                         Err(ps) => {
-                            println!("{:<20} BROKEN", d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-                            for p in ps { println!("    {}: {}", p.path, p.error) }
+                            println!(
+                                "{:<20} BROKEN",
+                                d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+                            );
+                            for p in ps {
+                                println!("    {}: {}", p.path, p.error)
+                            }
                         }
                     }
                 }
@@ -117,9 +131,13 @@ fn logs(name: &str, dur: Duration) -> i32 {
     std::thread::sleep(Duration::from_millis(200));
     let l = inst.logs.lock().unwrap();
     println!("--- protocol ({} sent, {} received)", l.sent, l.received);
-    for line in l.protocol.last(200) { println!("{line}") }
+    for line in l.protocol.last(200) {
+        println!("{line}")
+    }
     println!("--- stderr");
-    for line in l.stderr.last(100) { println!("{line}") }
+    for line in l.stderr.last(100) {
+        println!("{line}")
+    }
     0
 }
 
@@ -129,7 +147,9 @@ fn resolve_dir(target: &str) -> PathBuf {
 }
 
 fn usage(msg: &str) -> i32 {
-    if !msg.is_empty() { eprintln!("error: {msg}\n") }
+    if !msg.is_empty() {
+        eprintln!("error: {msg}\n")
+    }
     eprintln!("{USAGE}");
     2
 }

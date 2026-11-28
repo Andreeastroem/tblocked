@@ -313,7 +313,10 @@ mod timing {
         let mut f = FrozenLines::default();
         let mut i = 0u64;
         while f.weight() < 16 << 20 {
-            f.push_str(&format!("{i:08} the quick brown fox jumps over the lazy dog INFO request handled"), Style::default());
+            f.push_str(
+                &format!("{i:08} the quick brown fox jumps over the lazy dog INFO request handled"),
+                Style::default(),
+            );
             i += 1;
         }
         let out = Arc::new(f);
@@ -322,7 +325,12 @@ mod timing {
             let m = Matcher::new(&Query { text: text.into(), case: false, regex }).unwrap().unwrap();
             let t = std::time::Instant::now();
             let r = search_pane(&m, &blocks, &|| false).unwrap();
-            println!("search {text:>12} ({} lines): {:>6.1} ms, {} matches", out.len(), t.elapsed().as_secs_f64() * 1e3, r.total);
+            println!(
+                "search {text:>12} ({} lines): {:>6.1} ms, {} matches",
+                out.len(),
+                t.elapsed().as_secs_f64() * 1e3,
+                r.total
+            );
         }
         let m = Matcher::new(&Query { text: "99 the".into(), case: false, regex: true }).unwrap().unwrap();
         let t = std::time::Instant::now();

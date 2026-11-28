@@ -18,7 +18,10 @@ use crate::{App, Overlay};
 pub enum Then {
     Run(Action),
     /// Open layout `i` (`None`: the way its `open_in` says).
-    Layout { i: usize, how: Option<crate::layouts::OpenIn> },
+    Layout {
+        i: usize,
+        how: Option<crate::layouts::OpenIn>,
+    },
     DeleteLayout(String),
     SetStartup(Option<String>),
     UndoDelete,
@@ -30,9 +33,16 @@ pub enum Then {
     /// Open the second step.
     Next(StageKind),
     /// A plugin's palette entry: `pick` = its label ends in "…" (ask for choices first).
-    Plugin { plugin: String, entry: String, pick: bool },
+    Plugin {
+        plugin: String,
+        entry: String,
+        pick: bool,
+    },
     /// A choice a plugin offered, for invocation `inv`.
-    PluginArg { inv: u64, value: String },
+    PluginArg {
+        inv: u64,
+        value: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,11 +128,25 @@ impl App {
 
     fn item(&self, grp: &'static str, label: &str, action: &str) -> Item {
         let then = Then::Run(Action::parse(action).expect("a known action"));
-        Item { grp: grp.into(), src: "tblocked".into(), label: label.into(), hint: String::new(), key: self.key_of(action), then }
+        Item {
+            grp: grp.into(),
+            src: "tblocked".into(),
+            label: label.into(),
+            hint: String::new(),
+            key: self.key_of(action),
+            then,
+        }
     }
 
     fn next(&self, label: &str, kind: StageKind) -> Item {
-        Item { grp: "tabs & panes".into(), src: "tblocked".into(), label: label.into(), hint: String::new(), key: String::new(), then: Then::Next(kind) }
+        Item {
+            grp: "tabs & panes".into(),
+            src: "tblocked".into(),
+            label: label.into(),
+            hint: String::new(),
+            key: String::new(),
+            then: Then::Next(kind),
+        }
     }
 
     /// Every command, in the order shown with an empty filter.
@@ -136,7 +160,11 @@ impl App {
             self.item("tabs & panes", "Split right", "split_right"),
             self.item("tabs & panes", "Split down", "split_down"),
             self.item("tabs & panes", "New terminal pane", "new_pane"),
-            self.item("tabs & panes", if self.magnified().is_some() { "Restore magnified pane" } else { "Magnify pane" }, "magnify"),
+            self.item(
+                "tabs & panes",
+                if self.magnified().is_some() { "Restore magnified pane" } else { "Magnify pane" },
+                "magnify",
+            ),
             self.item("tabs & panes", "Close pane", "close_pane"),
             self.next("Open widget…", StageKind::Widgets),
             self.item("tabs & panes", "Plugin manager", "plugin_manager"),
@@ -162,7 +190,14 @@ impl App {
             }
         }
         v.push(self.item("look", "Theme drawer", "theme_drawer"));
-        v.push(Item { grp: "look".into(), src: "tblocked".into(), label: "Theme: switch preset…".into(), hint: String::new(), key: String::new(), then: Then::Next(StageKind::Presets) });
+        v.push(Item {
+            grp: "look".into(),
+            src: "tblocked".into(),
+            label: "Theme: switch preset…".into(),
+            hint: String::new(),
+            key: String::new(),
+            then: Then::Next(StageKind::Presets),
+        });
         v.push(self.item("look", "Text size: bigger", "font_bigger"));
         v.push(self.item("look", "Text size: smaller", "font_smaller"));
         v.push(self.item("look", "Text size: reset", "font_reset"));
@@ -170,10 +205,25 @@ impl App {
         v.push(self.item("help", "Quit", "quit"));
         // Layouts.
         for (i, l) in self.layouts.iter().enumerate() {
-            let key = l.key.as_deref().and_then(|k| Chord::parse(k).ok()).map(|c| keyhelp::label(&c)).unwrap_or_default();
-            v.push(Item { grp: "layouts".into(), src: "layouts".into(), label: format!("Layout: open {}", l.name), hint: l.desc.clone(), key, then: Then::Layout { i, how: None } });
+            let key =
+                l.key.as_deref().and_then(|k| Chord::parse(k).ok()).map(|c| keyhelp::label(&c)).unwrap_or_default();
+            v.push(Item {
+                grp: "layouts".into(),
+                src: "layouts".into(),
+                label: format!("Layout: open {}", l.name),
+                hint: l.desc.clone(),
+                key,
+                then: Then::Layout { i, how: None },
+            });
         }
-        let lay = |label: &str, then: Then| Item { grp: "layouts".into(), src: "layouts".into(), label: label.into(), hint: String::new(), key: String::new(), then };
+        let lay = |label: &str, then: Then| Item {
+            grp: "layouts".into(),
+            src: "layouts".into(),
+            label: label.into(),
+            hint: String::new(),
+            key: String::new(),
+            then,
+        };
         if !self.layouts.is_empty() {
             v.push(lay("Layout: open in this tab…", Then::Next(StageKind::LayoutReplace)));
         }
@@ -185,7 +235,14 @@ impl App {
         if let Some(u) = &self.layout_undo {
             v.push(lay(&format!("Layout: undo delete ({})", u.name), Then::UndoDelete));
         }
-        v.push(Item { grp: "layouts".into(), src: "layouts".into(), label: "Layouts: show/hide drawer".into(), hint: String::new(), key: self.key_of("layouts_drawer"), then: Then::Run(Action::LayoutsDrawer) });
+        v.push(Item {
+            grp: "layouts".into(),
+            src: "layouts".into(),
+            label: "Layouts: show/hide drawer".into(),
+            hint: String::new(),
+            key: self.key_of("layouts_drawer"),
+            then: Then::Run(Action::LayoutsDrawer),
+        });
         // Plugins' own entries, one group per plugin (they start only when used).
         for pl in &self.palette_plugins {
             for e in &pl.manifest.palette {
@@ -195,7 +252,11 @@ impl App {
                     label: e.label.clone(),
                     hint: String::new(),
                     key: String::new(),
-                    then: Then::Plugin { plugin: pl.manifest.name.clone(), entry: e.id.clone(), pick: e.label.trim_end().ends_with('…') },
+                    then: Then::Plugin {
+                        plugin: pl.manifest.name.clone(),
+                        entry: e.id.clone(),
+                        pick: e.label.trim_end().ends_with('…'),
+                    },
                 });
             }
         }
@@ -203,20 +264,28 @@ impl App {
     }
 
     pub(crate) fn palette_stage(&self, kind: StageKind) -> Stage {
-        let plain = |label: String, hint: String, then: Then| Item { grp: String::new(), src: "tblocked".into(), label, hint, key: String::new(), then };
-        let layout_items = |then: &dyn Fn(usize, &crate::layouts::LayoutDef) -> Then, current_startup: bool| -> Vec<Item> {
-            self.layouts
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    let mut hint = l.desc.clone();
-                    if current_startup && self.config.general.startup_layout == l.name {
-                        hint = format!("{hint}{}★ startup", if hint.is_empty() { "" } else { " · " });
-                    }
-                    plain(l.name.clone(), hint, then(i, l))
-                })
-                .collect()
+        let plain = |label: String, hint: String, then: Then| Item {
+            grp: String::new(),
+            src: "tblocked".into(),
+            label,
+            hint,
+            key: String::new(),
+            then,
         };
+        let layout_items =
+            |then: &dyn Fn(usize, &crate::layouts::LayoutDef) -> Then, current_startup: bool| -> Vec<Item> {
+                self.layouts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        let mut hint = l.desc.clone();
+                        if current_startup && self.config.general.startup_layout == l.name {
+                            hint = format!("{hint}{}★ startup", if hint.is_empty() { "" } else { " · " });
+                        }
+                        plain(l.name.clone(), hint, then(i, l))
+                    })
+                    .collect()
+            };
         match kind {
             StageKind::LayoutReplace => Stage {
                 title: "Replace this tab with which layout?".into(),
@@ -231,7 +300,11 @@ impl App {
             StageKind::LayoutStartup => {
                 let mut items = vec![plain("nothing".into(), "a single terminal".into(), Then::SetStartup(None))];
                 items.extend(layout_items(&|_, l| Then::SetStartup(Some(l.name.clone())), true));
-                Stage { title: "Open which layout on launch (when there is no saved session)?".into(), items, ..Default::default() }
+                Stage {
+                    title: "Open which layout on launch (when there is no saved session)?".into(),
+                    items,
+                    ..Default::default()
+                }
             }
             StageKind::LayoutSave => Stage {
                 title: "Save this tab as a layout: type a name".into(),
@@ -245,7 +318,13 @@ impl App {
                 input: false,
                 title: "Which tab?".into(),
                 items: (0..self.tabs.len())
-                    .map(|i| plain(format!("{}  {}", i + 1, self.tab_title(i)), format!("{} panes", self.tabs[i].tree.leaves().len()), Then::Tab(i)))
+                    .map(|i| {
+                        plain(
+                            format!("{}  {}", i + 1, self.tab_title(i)),
+                            format!("{} panes", self.tabs[i].tree.leaves().len()),
+                            Then::Tab(i),
+                        )
+                    })
                     .collect(),
             },
             StageKind::Panes => Stage {
@@ -275,10 +354,20 @@ impl App {
             StageKind::Widgets => {
                 let mut items: Vec<Item> = tb_widgets::ALL
                     .iter()
-                    .map(|k| plain(format!("{} {}", k.icon(), k.title()), "built-in".into(), Then::Widget(Source::Builtin(*k))))
+                    .map(|k| {
+                        plain(
+                            format!("{} {}", k.icon(), k.title()),
+                            "built-in".into(),
+                            Then::Widget(Source::Builtin(*k)),
+                        )
+                    })
                     .collect();
                 items.extend(self.plugin_widgets.iter().map(|p| {
-                    plain(format!("{} {}", p.manifest.icon_glyph(), p.manifest.display_title()), "plugin".into(), Then::Widget(Source::Plugin(p.manifest.name.clone())))
+                    plain(
+                        format!("{} {}", p.manifest.icon_glyph(), p.manifest.display_title()),
+                        "plugin".into(),
+                        Then::Widget(Source::Plugin(p.manifest.name.clone())),
+                    )
                 }));
                 Stage { title: "Open which widget as a pane?".into(), items, inv: None, note: None, input: false }
             }
@@ -290,7 +379,13 @@ impl App {
                 items: tb_config::PRESETS
                     .iter()
                     .enumerate()
-                    .map(|(i, n)| plain(n.to_string(), if *n == self.config.theme.name { "current".into() } else { String::new() }, Then::Preset(i)))
+                    .map(|(i, n)| {
+                        plain(
+                            n.to_string(),
+                            if *n == self.config.theme.name { "current".into() } else { String::new() },
+                            Then::Preset(i),
+                        )
+                    })
                     .collect(),
             },
         }
@@ -353,7 +448,13 @@ impl App {
             if let Some(inv) = self.start_invocation(plugin, entry, true) {
                 let title = item.label.trim_end_matches('…').trim_end().to_string();
                 if let Some(Overlay::Palette(p)) = &mut self.overlay {
-                    p.stage = Some(Stage { title, items: Vec::new(), inv: Some(inv), note: Some(format!("asking {plugin}…")), input: false });
+                    p.stage = Some(Stage {
+                        title,
+                        items: Vec::new(),
+                        inv: Some(inv),
+                        note: Some(format!("asking {plugin}…")),
+                        input: false,
+                    });
                     p.field.set("");
                     p.sel = 0;
                 }

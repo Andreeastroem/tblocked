@@ -31,7 +31,10 @@ const ROWS: &[(Src, &str)] = &[
     (Src::Fixed("⌥C ⌥R ⌥L"), "In search: case · regex · only matching"),
     (Src::Actions(&["search_all", "filter_lines"]), "Search all panes · filter lines in a block"),
     (Src::Actions(&["fold_block", "auto_fold"]), "Fold the current block · auto-fold on/off"),
-    (Src::Actions(&["select_prev_block", "select_next_block", "clear_blocks"]), "Select previous / next block · clear blocks"),
+    (
+        Src::Actions(&["select_prev_block", "select_next_block", "clear_blocks"]),
+        "Select previous / next block · clear blocks",
+    ),
     (Src::Fixed("Esc"), "Close the topmost layer; goes to the program while one runs"),
     (Src::Fixed("⌥⌫  ⌘⌫  ⌥←→  ⌘←→  ⇧↩"), "Editor: word / line delete and motion · newline"),
     (Src::Fixed("→  Tab  ↑↓  ⌃C"), "Accept ghost text · history · clear or interrupt"),

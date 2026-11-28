@@ -141,7 +141,11 @@ pub(crate) fn draw(app: &App, l: &PalLayout, t: &Tones, w: &Window) -> Vec<Layer
     }
     let foot = format!(
         "↑↓ move · ↩ {} · {}{}",
-        if l.items.get(p.sel).is_some_and(|i| matches!(i.then, tb_app::palette::Then::Next(_))) { "open" } else { "run" },
+        if l.items.get(p.sel).is_some_and(|i| matches!(i.then, tb_app::palette::Then::Next(_))) {
+            "open"
+        } else {
+            "run"
+        },
         if p.stage.is_some() { "esc / ⌫ back" } else { "esc close" },
         if l.more_above || l.more_below { " · more ↕" } else { "" }
     );

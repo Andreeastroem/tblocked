@@ -31,7 +31,14 @@ fn label_w(m: CellMetrics, s: f32, label: &str) -> f32 {
 
 /// Lay out the search bar at the top of `clip`. `screen`: the match count on a full-screen
 /// app's screen (the bar then has no filter row).
-pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMetrics, sc: f32, screen: Option<usize>) -> Bar {
+pub(crate) fn bar_layout(
+    pane: &TerminalPane,
+    s: &Session,
+    clip: Rect,
+    m: CellMetrics,
+    sc: f32,
+    screen: Option<usize>,
+) -> Bar {
     let ui = &pane.ui;
     let q = &ui.search;
     let pad = (8.0 * sc).round();
@@ -92,7 +99,9 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
     let need = |ts: &[Control<SearchPart>]| ts.iter().map(|t| label_w(m, sc, &t.2) + gap).sum::<f32>();
     let more_w = label_w(m, sc, "⋯") + gap;
     let mut dropped: Vec<Control<SearchPart>> = Vec::new();
-    while toggles.len() > 2 && right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w } < min_field {
+    while toggles.len() > 2
+        && right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w } < min_field
+    {
         let drop_scope = matches!(toggles.last().map(|t| t.0), Some(SearchPart::Scope(_)));
         dropped.insert(0, toggles.pop().unwrap());
         if drop_scope {
@@ -101,7 +110,8 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
             }
         }
     }
-    let field_w = (right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w }).max(4.0 * m.width);
+    let field_w =
+        (right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w }).max(4.0 * m.width);
     let field = Rect::new(x0, y1, field_w, bh);
     let mut x = x0 + field_w + gap;
     for (p, _, l, on) in toggles {
@@ -142,7 +152,8 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
         filter_label = Some((x0, ty));
         let mut x = x0 + (7.0 * m.width).round();
         let f = &ui.filters;
-        for (st, l) in [(StatusFilter::All, "all"), (StatusFilter::Failed, "✗ failed"), (StatusFilter::Ok, "✓ ok")] {
+        for (st, l) in [(StatusFilter::All, "all"), (StatusFilter::Failed, "✗ failed"), (StatusFilter::Ok, "✓ ok")]
+        {
             let w = label_w(m, sc, l);
             controls.push((SearchPart::Status(st), Rect::new(x, y2, w, bh), l.into(), f.status == st));
             x += w;
@@ -215,7 +226,11 @@ pub(crate) fn draw_field(
     } else {
         if field.all_selected() {
             let w = (width(field.text()) as f32 * m.width).min(avail);
-            layer.quads.push(Quad::rounded(Rect::new(x - 1.0 * sc, ty, w + 2.0 * sc, m.height), t.accent.with_alpha(0.3), 3.0 * sc));
+            layer.quads.push(Quad::rounded(
+                Rect::new(x - 1.0 * sc, ty, w + 2.0 * sc, m.height),
+                t.accent.with_alpha(0.3),
+                3.0 * sc,
+            ));
         }
         // Keep the caret in view: show the tail of long text.
         let fits = (avail / m.width).floor().max(1.0) as usize;
@@ -248,7 +263,16 @@ pub(crate) fn draw_field(
 
 /// A toggle or button: rounded, accent when on, hover highlight.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_control(layer: &mut Layer, r: Rect, label: &str, on: bool, pointer: (f32, f32), m: CellMetrics, sc: f32, t: &Tones) {
+pub(crate) fn draw_control(
+    layer: &mut Layer,
+    r: Rect,
+    label: &str,
+    on: bool,
+    pointer: (f32, f32),
+    m: CellMetrics,
+    sc: f32,
+    t: &Tones,
+) {
     let hovered = contains(r, pointer.0, pointer.1);
     if on {
         layer.quads.push(Quad::rounded(r, t.accent.with_alpha(0.85), 5.0 * sc));
@@ -267,7 +291,15 @@ pub(crate) fn draw_control(layer: &mut Layer, r: Rect, label: &str, on: bool, po
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_bar(bar: &Bar, pane: &TerminalPane, focused: bool, pointer: (f32, f32), m: CellMetrics, sc: f32, t: &Tones) -> Layer {
+pub(crate) fn draw_bar(
+    bar: &Bar,
+    pane: &TerminalPane,
+    focused: bool,
+    pointer: (f32, f32),
+    m: CellMetrics,
+    sc: f32,
+    t: &Tones,
+) -> Layer {
     let mut l = Layer { clip: Some(bar.rect), ..Default::default() };
     let line = (1.0 * sc).round().max(1.0);
     l.quads.push(Quad::new(bar.rect, t.k.tint.with_alpha(0.98)));
@@ -371,7 +403,15 @@ pub(crate) fn draw_strip(
     if let Some((x, y, text)) = &st.info {
         small_text(layer, m, *x, *y, text, t.dim, 20.0 * m.width);
     }
-    small_text(layer, m, st.controls.last().map_or(0.0, |c| c.1.x) - 8.0 * m.width, st.label.1, "context", t.dim, 8.0 * m.width);
+    small_text(
+        layer,
+        m,
+        st.controls.last().map_or(0.0, |c| c.1.x) - 8.0 * m.width,
+        st.label.1,
+        "context",
+        t.dim,
+        8.0 * m.width,
+    );
     for (_, r, label, on) in &st.controls {
         draw_control(layer, *r, label, *on, pointer, m, sc, t);
     }
@@ -381,7 +421,13 @@ pub(crate) fn draw_strip(
 
 /// The remembered-filter chip (FEATURES §4): "⌕ ✗ failed · 8 hidden ✕", right-aligned at
 /// `right` in the header. Returns (chip, its ✕, text).
-pub(crate) fn chip_layout(pane: &TerminalPane, header: Rect, right: f32, m: CellMetrics, sc: f32) -> Option<(Rect, Rect, String)> {
+pub(crate) fn chip_layout(
+    pane: &TerminalPane,
+    header: Rect,
+    right: f32,
+    m: CellMetrics,
+    sc: f32,
+) -> Option<(Rect, Rect, String)> {
     let ui = &pane.ui;
     if ui.search.open {
         return None;
@@ -401,7 +447,14 @@ pub(crate) fn chip_layout(pane: &TerminalPane, header: Rect, right: f32, m: Cell
     Some((r, Rect::new(r.x + r.w - xw, y, xw, h), text))
 }
 
-pub(crate) fn draw_chip(layer: &mut Layer, chip: &(Rect, Rect, String), pointer: (f32, f32), m: CellMetrics, sc: f32, t: &Tones) {
+pub(crate) fn draw_chip(
+    layer: &mut Layer,
+    chip: &(Rect, Rect, String),
+    pointer: (f32, f32),
+    m: CellMetrics,
+    sc: f32,
+    t: &Tones,
+) {
     let (r, x, text) = chip;
     layer.quads.push(Quad::rounded(*r, t.warn.with_alpha(0.14), r.h / 2.0));
     let ty = r.y + ((r.h - m.height) / 2.0).round();

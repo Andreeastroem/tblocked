@@ -71,7 +71,8 @@ pub(crate) fn geom(body: Rect, items: &[MgrItem], w: &Window) -> MgrGeom {
 }
 
 pub(crate) fn hit_ids(g: &MgrGeom, items: &[MgrItem]) -> Vec<(Rect, String)> {
-    let mut v: Vec<(Rect, String)> = g.list.iter().map(|(r, i)| (*r, format!("__mgr_sel:{}", items[*i].name))).collect();
+    let mut v: Vec<(Rect, String)> =
+        g.list.iter().map(|(r, i)| (*r, format!("__mgr_sel:{}", items[*i].name))).collect();
     v.extend(g.tabs.iter().map(|(r, t)| (*r, format!("__mgr_tab:{}", t.id()))));
     v
 }
@@ -114,10 +115,26 @@ pub(crate) fn draw_chrome(
         l.quads.push(Quad::rounded(dot, dot_color(it.dot, t), d / 2.0));
         let tx = dot.x + d + 8.0 * s;
         if g.strip {
-            small_text(&mut l, m, tx, r.y + ((r.h - m.height) / 2.0).round(), &it.name, if on { t.fg } else { t.dim }, r.w - (tx - r.x));
+            small_text(
+                &mut l,
+                m,
+                tx,
+                r.y + ((r.h - m.height) / 2.0).round(),
+                &it.name,
+                if on { t.fg } else { t.dim },
+                r.w - (tx - r.x),
+            );
         } else {
             let x = small_text(&mut l, m, tx, r.y + 3.0 * s, &it.icon, t.dim, 3.0 * m.width) + m.width;
-            small_text(&mut l, m, x, r.y + 3.0 * s, &it.name, if on { t.fg } else { t.fg.with_alpha(0.85) }, r.x + r.w - x);
+            small_text(
+                &mut l,
+                m,
+                x,
+                r.y + 3.0 * s,
+                &it.name,
+                if on { t.fg } else { t.fg.with_alpha(0.85) },
+                r.x + r.w - x,
+            );
             small_text(&mut l, m, tx, r.y + 3.0 * s + m.height, &it.sub, t.dim, r.x + r.w - tx);
         }
     }
@@ -139,7 +156,15 @@ pub(crate) fn draw_chrome(
         }
         let label = tb.id();
         let lw = width(label) as f32 * m.width;
-        small_text(&mut l, m, r.x + ((r.w - lw) / 2.0).round(), r.y + ((r.h - m.height) / 2.0).round(), label, if on { t.fg } else { t.dim }, r.w);
+        small_text(
+            &mut l,
+            m,
+            r.x + ((r.w - lw) / 2.0).round(),
+            r.y + ((r.h - m.height) / 2.0).round(),
+            label,
+            if on { t.fg } else { t.dim },
+            r.w,
+        );
         if on {
             l.quads.push(Quad::new(Rect::new(r.x + 4.0 * s, r.y + r.h - 2.0 * s, r.w - 8.0 * s, 2.0 * s), t.accent));
         }

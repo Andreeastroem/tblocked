@@ -19,7 +19,8 @@ pub(crate) fn layout(app: &App, anchor: Rect, w: &Window) -> MenuLayout {
     let (s, m) = (w.scale, w.small);
     let pad = (6.0 * s).round();
     let row = (m.height + 10.0 * s).round();
-    let names = app.layouts.iter().map(|l| width(&l.name) + l.key.as_deref().map_or(0, |k| width(k) + 3)).max().unwrap_or(0);
+    let names =
+        app.layouts.iter().map(|l| width(&l.name) + l.key.as_deref().map_or(0, |k| width(k) + 3)).max().unwrap_or(0);
     let cells = names.max(width("save this tab as a layout…")).max(24) + 8;
     let pw = (cells as f32 * m.width + 2.0 * pad).round();
     let x = anchor.x.min(w.width.max(pw) - pw - 8.0 * s).max(8.0 * s);
@@ -80,15 +81,32 @@ pub(crate) fn draw(app: &App, l: &MenuLayout, t: &Tones, w: &Window) -> Vec<Laye
             if hot {
                 fg.quads.push(Quad::rounded(*r, t.hover, 4.0 * s));
             }
-            small_text(&mut fg, m, r.x + ((r.w - m.width) / 2.0).round(), ty, label, if hot { t.err } else { t.dim.with_alpha(0.5) }, r.w);
+            small_text(
+                &mut fg,
+                m,
+                r.x + ((r.w - m.width) / 2.0).round(),
+                ty,
+                label,
+                if hot { t.err } else { t.dim.with_alpha(0.5) },
+                r.w,
+            );
             continue;
         }
         // The row is hot while the pointer is anywhere on it, its ✕ included.
-        let hot = row_hot || matches!(h, MenuHit::Layout(i) if l.items.iter().any(|(dr, dh, _, _, d)| *d && *dh == MenuHit::Delete(*i) && hover(*dr)));
+        let hot = row_hot
+            || matches!(h, MenuHit::Layout(i) if l.items.iter().any(|(dr, dh, _, _, d)| *d && *dh == MenuHit::Delete(*i) && hover(*dr)));
         if hot {
             fg.quads.push(Quad::rounded(*r, t.accent.with_alpha(0.16), 4.0 * s));
         }
-        small_text(&mut fg, m, r.x + 8.0 * s, ty, label, if matches!(h, MenuHit::Layout(_)) { t.fg } else { t.dim }, r.w - 30.0 * s);
+        small_text(
+            &mut fg,
+            m,
+            r.x + 8.0 * s,
+            ty,
+            label,
+            if matches!(h, MenuHit::Layout(_)) { t.fg } else { t.dim },
+            r.w - 30.0 * s,
+        );
         if !right.is_empty() {
             let rw = width(right) as f32 * m.width;
             small_text(&mut fg, m, r.x + r.w - rw - 28.0 * s, ty, right, t.accent, rw + m.width);
@@ -99,7 +117,10 @@ pub(crate) fn draw(app: &App, l: &MenuLayout, t: &Tones, w: &Window) -> Vec<Laye
         small_text(&mut fg, m, l.panel.x + 14.0 * s, y + 4.0 * s, "no layouts yet", t.dim, l.panel.w);
     }
     if let Some(y) = l.divider {
-        fg.quads.push(Quad::new(Rect::new(l.panel.x + 8.0 * s, y, l.panel.w - 16.0 * s, (1.0 * s).round().max(1.0)), t.line));
+        fg.quads.push(Quad::new(
+            Rect::new(l.panel.x + 8.0 * s, y, l.panel.w - 16.0 * s, (1.0 * s).round().max(1.0)),
+            t.line,
+        ));
     }
     vec![back, fg]
 }

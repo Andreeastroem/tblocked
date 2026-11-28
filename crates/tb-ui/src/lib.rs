@@ -9,14 +9,14 @@ mod all;
 mod drawer;
 mod find;
 mod input;
-mod list;
-mod paint;
-mod pane;
 mod keys;
 mod layouts;
+mod list;
 mod manager;
 mod menu;
+mod paint;
 mod palette;
+mod pane;
 mod viewdraw;
 mod widgetfind;
 
@@ -85,8 +85,23 @@ impl Tones {
         let k = Tokens::derive(&tb_config::ThemeConfig::default());
         let z = Rgba::default();
         Tones {
-            fg: k.fg, dim: k.fg_dim, chrome: k.chrome, faint: z, ghost: z, accent: k.accent, on_accent: z, ok: z, err: z, warn: z,
-            bg: z, cursor: z, surface: z, ink: k.ink, hover: z, line: z, k,
+            fg: k.fg,
+            dim: k.fg_dim,
+            chrome: k.chrome,
+            faint: z,
+            ghost: z,
+            accent: k.accent,
+            on_accent: z,
+            ok: z,
+            err: z,
+            warn: z,
+            bg: z,
+            cursor: z,
+            surface: z,
+            ink: k.ink,
+            hover: z,
+            line: z,
+            k,
         }
     }
 
@@ -194,7 +209,8 @@ const COLLAPSE_BELOW: f32 = 6.0;
 const RAIL_DIVIDER: f32 = 10.0;
 const RAIL_BOTTOM: &[(Action, &str, &str)] = &[
     (Action::LayoutsDrawer, "▦", "layout"),
-    (Action::PluginManager, "⬡", "manage"), (Action::Keys, "?", "keys"),
+    (Action::PluginManager, "⬡", "manage"),
+    (Action::Keys, "?", "keys"),
     (Action::ThemeDrawer, "◐", "theme"),
 ];
 
@@ -220,7 +236,11 @@ fn pane_parts(rect: Rect, s: f32, small: CellMetrics) -> (Rect, Rect, Vec<(PaneB
     if rect.w >= 380.0 * s {
         let mut x = right - 2.0 * bw - 2.0 * s;
         let wide = (3.0 * small.width + 10.0 * s).round();
-        for (b, w) in [(PaneButton::SearchAll, wide), (PaneButton::Search, bw), (PaneButton::AutoFold, (9.0 * small.width + 10.0 * s).round())] {
+        for (b, w) in [
+            (PaneButton::SearchAll, wide),
+            (PaneButton::Search, bw),
+            (PaneButton::AutoFold, (9.0 * small.width + 10.0 * s).round()),
+        ] {
             x -= w + 2.0 * s;
             buttons.push((b, Rect::new(x, by, w, bh)));
         }
@@ -291,9 +311,12 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
     // Panes too short for their view collapse to a header strip (pass 1: by their slot);
     // the strips then keep just their height and the rest goes to their neighbours (pass 2).
     let strip_h = (HEADER * s).round();
-    let short = |id: tb_layout::PaneId, r: Rect| app.widgets.contains_key(&id) && r.h < strip_h + COLLAPSE_BELOW * w.cell.height;
+    let short = |id: tb_layout::PaneId, r: Rect| {
+        app.widgets.contains_key(&id) && r.h < strip_h + COLLAPSE_BELOW * w.cell.height
+    };
     let first = tab.tree.place(area, (GAP * s).round());
-    let strips: Vec<tb_layout::PaneId> = first.panes.iter().filter(|(id, r)| short(*id, *r)).map(|(id, _)| *id).collect();
+    let strips: Vec<tb_layout::PaneId> =
+        first.panes.iter().filter(|(id, r)| short(*id, *r)).map(|(id, _)| *id).collect();
     let placed = if strips.is_empty() {
         first
     } else {
@@ -580,7 +603,15 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
     if hover(tm) || matches!(app.overlay, Some(Overlay::TabMenu)) {
         chrome.quads.push(Quad::rounded(tm, t.hover, 6.0 * s));
     }
-    small_text(&mut chrome, small, tm.x + ((tm.w - small.width) / 2.0).round(), tm.y + ((tm.h - small.height) / 2.0).round(), "▾", t.dim, tm.w);
+    small_text(
+        &mut chrome,
+        small,
+        tm.x + ((tm.w - small.width) / 2.0).round(),
+        tm.y + ((tm.h - small.height) / 2.0).round(),
+        "▾",
+        t.dim,
+        tm.w,
+    );
 
     // ---- rail ----
     if let Some(rail) = g.rail {
@@ -602,7 +633,10 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
             };
             if *a == Action::PluginWidget(0) {
                 let ly = r.y - (RAIL_DIVIDER / 2.0 + 1.0) * s;
-                chrome.quads.push(Quad::new(Rect::new(rail.x + 12.0 * s, ly, rail.w - 24.0 * s, line), t.line.with_alpha(t.line.a.max(0.15))));
+                chrome.quads.push(Quad::new(
+                    Rect::new(rail.x + 12.0 * s, ly, rail.w - 24.0 * s, line),
+                    t.line.with_alpha(t.line.a.max(0.15)),
+                ));
             }
             let on = *a == Action::ThemeDrawer && drawer_open;
             if on {
@@ -898,7 +932,13 @@ fn draw_pane_with_chrome(
         };
         let iw = width(icon) as f32 * small.width;
         let ix = r.x + ((r.w - iw) / 2.0).round();
-        let color = if on { t.accent } else if hovered { t.fg } else { t.chrome };
+        let color = if on {
+            t.accent
+        } else if hovered {
+            t.fg
+        } else {
+            t.chrome
+        };
         small_text(&mut head, small, ix, ty, icon, color, r.w);
     }
     if let Some(c) = &chip {
@@ -924,7 +964,16 @@ fn draw_pane_with_chrome(
         let mut layers = vec![head];
         let area = if wp.source == tb_app::Source::Manager {
             let g = manager::geom(inner, &wp.mgr.items, &win);
-            layers.push(manager::draw_chrome(&g, &wp.mgr.items, wp.mgr.sel.as_deref(), wp.mgr.tab, app.pointer, t, small, s));
+            layers.push(manager::draw_chrome(
+                &g,
+                &wp.mgr.items,
+                wp.mgr.sel.as_deref(),
+                wp.mgr.tab,
+                app.pointer,
+                t,
+                small,
+                s,
+            ));
             g.content
         } else {
             inner

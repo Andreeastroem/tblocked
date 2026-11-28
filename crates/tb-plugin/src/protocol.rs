@@ -38,7 +38,12 @@ pub struct ThemeInfo {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg {
     /// First message. Reply with `hello`.
-    Init { protocol: u32, pane: PaneSize, theme: ThemeInfo, config: Value },
+    Init {
+        protocol: u32,
+        pane: PaneSize,
+        theme: ThemeInfo,
+        config: Value,
+    },
     Event {
         event: String,
         target: Option<String>,
@@ -46,7 +51,10 @@ pub enum HostMsg {
         data: Value,
     },
     /// Only sent when the manifest declares `permissions.context = true`.
-    Context { cwd: Option<String>, git: Option<Git> },
+    Context {
+        cwd: Option<String>,
+        git: Option<Git>,
+    },
     /// Block actions and palette entries: run once.
     Invoke {
         action: String,
@@ -54,7 +62,9 @@ pub enum HostMsg {
         #[serde(default)]
         arg: Option<String>,
     },
-    Resize { pane: PaneSize },
+    Resize {
+        pane: PaneSize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -90,20 +100,33 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PluginMsg {
-    Hello { protocol: u32 },
+    Hello {
+        protocol: u32,
+    },
     Render {
         view: ViewNode,
         #[serde(default)]
         target: Target,
     },
-    Notify { text: String },
+    Notify {
+        text: String,
+    },
     /// Needs `permissions.terminal = ["run"]`.
-    Run { command: String },
+    Run {
+        command: String,
+    },
     /// Needs `permissions.open_url = true`.
-    OpenUrl { url: String },
-    Log { level: Level, msg: String },
+    OpenUrl {
+        url: String,
+    },
+    Log {
+        level: Level,
+        msg: String,
+    },
     /// The answer to `invoke` without `arg` for a palette entry whose label ends in "…".
-    Choices { items: Vec<Choice> },
+    Choices {
+        items: Vec<Choice>,
+    },
 }
 
 impl PluginMsg {
@@ -122,7 +145,7 @@ impl PluginMsg {
 
 /// Parse one stdout line. On failure every problem carries its JSON path and a hint.
 pub fn parse_line(line: &str) -> Result<PluginMsg, Vec<crate::view::Problem>> {
-    use crate::view::{validate, Problem};
+    use crate::view::{Problem, validate};
     let value: Value = serde_json::from_str(line).map_err(|e| {
         vec![Problem {
             path: "$".into(),

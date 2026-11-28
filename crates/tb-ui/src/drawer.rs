@@ -69,11 +69,7 @@ pub(crate) fn controls(r: Rect, w: &Window, collapsed: [bool; 4]) -> Vec<Control
     }
 
     // Background.
-    push(
-        Rect::new(x0, y, inner_w, row),
-        Some(ThemeHit::Section(1)),
-        Item::Section("WINDOW BACKGROUND", collapsed[1]),
-    );
+    push(Rect::new(x0, y, inner_w, row), Some(ThemeHit::Section(1)), Item::Section("WINDOW BACKGROUND", collapsed[1]));
     y += row;
     let label_w = LABEL_CHARS * m.width;
     let swatch_row = |out: &mut Vec<Control>, y: f32, label: &'static str, fields: &[ColorField]| {
@@ -98,7 +94,11 @@ pub(crate) fn controls(r: Rect, w: &Window, collapsed: [bool; 4]) -> Vec<Control
         let kinds = [BgKind::Solid, BgKind::Linear, BgKind::Mesh];
         let kw = (inner_w / 3.0).floor();
         for (i, k) in kinds.iter().enumerate() {
-            out.push(Control { rect: Rect::new(x0 + i as f32 * kw, y, kw, ph), hit: Some(ThemeHit::Kind(*k)), item: Item::Kind(*k) });
+            out.push(Control {
+                rect: Rect::new(x0 + i as f32 * kw, y, kw, ph),
+                hit: Some(ThemeHit::Kind(*k)),
+                item: Item::Kind(*k),
+            });
         }
         y += ph + 8.0 * s;
         swatch_row(&mut out, y, "colors", &[ColorField::Bg(0), ColorField::Bg(1), ColorField::Bg(2)]);
@@ -149,7 +149,11 @@ pub(crate) fn controls(r: Rect, w: &Window, collapsed: [bool; 4]) -> Vec<Control
         y += row;
         slider(&mut out, y, SliderField::Ghost);
         y += row;
-        out.push(Control { rect: Rect::new(x0, y, inner_w, w.cell.height + 8.0 * s), hit: None, item: Item::GhostPreview });
+        out.push(Control {
+            rect: Rect::new(x0, y, inner_w, w.cell.height + 8.0 * s),
+            hit: None,
+            item: Item::GhostPreview,
+        });
         y += w.cell.height + 14.0 * s;
     } else {
         y += 6.0 * s;
@@ -364,7 +368,15 @@ pub(crate) fn draw(
                 let path = app.config_path().map(crate::short_path).unwrap_or_else(|| "config.toml (not saved)".into());
                 let two = rect.h > small.height * 1.5;
                 if two {
-                    small_text(&mut l, small, rect.x, rect.y, "click a colour to type its hex value", t.dim.with_alpha(0.8), rect.w);
+                    small_text(
+                        &mut l,
+                        small,
+                        rect.x,
+                        rect.y,
+                        "click a colour to type its hex value",
+                        t.dim.with_alpha(0.8),
+                        rect.w,
+                    );
                 }
                 small_text(
                     &mut l,

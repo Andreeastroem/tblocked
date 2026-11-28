@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::manifest::{Plugin, Restart};
-use crate::protocol::{HostMsg, Level, PluginMsg, Target, MAX_LINE};
+use crate::protocol::{HostMsg, Level, MAX_LINE, PluginMsg, Target};
 use crate::view::{Problem, ViewNode};
 
 /// Called after an event is queued, to wake the UI loop.
@@ -26,17 +26,33 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 #[derive(Debug)]
 pub enum Event {
     Hello,
-    Render { view: ViewNode, target: Target },
+    Render {
+        view: ViewNode,
+        target: Target,
+    },
     Notify(String),
     Run(String),
     OpenUrl(String),
-    Log { level: Level, msg: String },
+    Log {
+        level: Level,
+        msg: String,
+    },
     Choices(Vec<crate::protocol::Choice>),
     /// A message the manifest does not allow. `fix` is the exact manifest line to add.
-    Denied { kind: &'static str, fix: String },
+    Denied {
+        kind: &'static str,
+        fix: String,
+    },
     /// A line that is not a valid message, with every problem and its JSON path.
-    Invalid { line: String, problems: Vec<Problem> },
-    Exited { code: Option<i32>, signal: Option<i32>, ran: Duration },
+    Invalid {
+        line: String,
+        problems: Vec<Problem>,
+    },
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+        ran: Duration,
+    },
 }
 
 /// Capped text ring: oldest lines go first once `cap` bytes are exceeded.
@@ -82,7 +98,13 @@ pub struct Logs {
 
 impl Logs {
     fn new() -> Logs {
-        Logs { stderr: Ring::new(256 << 10), protocol: Ring::new(512 << 10), sent: 0, received: 0, started: Instant::now() }
+        Logs {
+            stderr: Ring::new(256 << 10),
+            protocol: Ring::new(512 << 10),
+            sent: 0,
+            received: 0,
+            started: Instant::now(),
+        }
     }
 }
 
@@ -152,7 +174,12 @@ impl Instance {
             std::thread::Builder::new().name("tb-plugin-w".into()).spawn(move || {
                 let mut stdin = stdin;
                 while let Ok(line) = rx.recv() {
-                    if stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).is_err() {
+                    if stdin
+                        .write_all(line.as_bytes())
+                        .and_then(|_| stdin.write_all(b"\n"))
+                        .and_then(|_| stdin.flush())
+                        .is_err()
+                    {
                         break;
                     }
                     let mut l = logs.lock().unwrap();
@@ -342,7 +369,12 @@ mod tests {
     }
 
     fn init() -> HostMsg {
-        HostMsg::Init { protocol: 1, pane: PaneSize { cols: 80, rows: 24 }, theme: ThemeInfo { dark: true }, config: serde_json::Value::Null }
+        HostMsg::Init {
+            protocol: 1,
+            pane: PaneSize { cols: 80, rows: 24 },
+            theme: ThemeInfo { dark: true },
+            config: serde_json::Value::Null,
+        }
     }
 
     #[test]
@@ -401,7 +433,9 @@ mod tests {
 
     #[test]
     fn pause_resume_stop() {
-        let p = plugin("name=\"sl\"\ncommand=[\"sh\",\"-c\",\"read x; echo '{\\\"type\\\":\\\"hello\\\",\\\"protocol\\\":1}'; sleep 30\"]\n");
+        let p = plugin(
+            "name=\"sl\"\ncommand=[\"sh\",\"-c\",\"read x; echo '{\\\"type\\\":\\\"hello\\\",\\\"protocol\\\":1}'; sleep 30\"]\n",
+        );
         let inst = Instance::spawn(&p, &init()).unwrap();
         assert!(matches!(inst.events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Hello));
         inst.pause();

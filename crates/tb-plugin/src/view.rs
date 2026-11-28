@@ -143,7 +143,9 @@ impl ViewNode {
     pub fn summary(&self) -> String {
         fn stat(n: &ViewNode) -> Option<String> {
             match n {
-                ViewNode::Stat { label, value, unit, .. } => Some(format!("{label} {value}{}", unit.as_deref().unwrap_or(""))),
+                ViewNode::Stat { label, value, unit, .. } => {
+                    Some(format!("{label} {value}{}", unit.as_deref().unwrap_or("")))
+                }
                 ViewNode::Col { children, .. } | ViewNode::Row { children, .. } => children.iter().find_map(stat),
                 _ => None,
             }
@@ -226,9 +228,8 @@ pub struct Problem {
     pub hint: String,
 }
 
-const KNOWN: &[&str] = &[
-    "col", "row", "text", "stat", "bar", "sparkline", "table", "list", "badge", "button", "divider",
-];
+const KNOWN: &[&str] =
+    &["col", "row", "text", "stat", "bar", "sparkline", "table", "list", "badge", "button", "divider"];
 
 /// Validate a view given as JSON, reporting every problem with its path. serde alone loses
 /// the path inside internally tagged enums, so each node is checked on its own.
@@ -284,11 +285,7 @@ pub fn validate(value: &Value, path: &str, out: &mut Vec<Problem>) {
             Some(f) => format!("{path}.{f}"),
             None => path.to_string(),
         };
-        out.push(Problem {
-            path: at,
-            error: msg,
-            hint: format!("see `tb plugin schema` for the \"{ty}\" node"),
-        });
+        out.push(Problem { path: at, error: msg, hint: format!("see `tb plugin schema` for the \"{ty}\" node") });
     }
 }
 
@@ -322,11 +319,12 @@ mod tests {
     #[test]
     fn roundtrip_and_text() {
         let v: ViewNode = serde_json::from_value(json!({
-            "type":"col","children":[
-                {"type":"text","value":"hi","tone":"ok"},
-                {"type":"table","columns":["a"],"rows":[["x",{"text":"y","tone":"err"}]]},
-                {"type":"divider"}
-            ]})).unwrap();
+        "type":"col","children":[
+            {"type":"text","value":"hi","tone":"ok"},
+            {"type":"table","columns":["a"],"rows":[["x",{"text":"y","tone":"err"}]]},
+            {"type":"divider"}
+        ]}))
+        .unwrap();
         assert!(v.text().contains("hi"));
         assert!(v.text().contains("x y"));
     }

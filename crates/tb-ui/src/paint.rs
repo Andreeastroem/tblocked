@@ -199,4 +199,3 @@ fn tb_platform_time(t: std::time::SystemTime) -> (u32, u32, u32) {
     let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     (((s / 3600) % 24) as u32, ((s / 60) % 60) as u32, (s % 60) as u32)
 }
-

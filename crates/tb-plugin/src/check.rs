@@ -91,7 +91,12 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         }
     };
     r.plugin = manifest.name.clone();
-    r.add("manifest", Status::Pass, format!("{} v{}", manifest.name, manifest.version.as_deref().unwrap_or("?")), vec![]);
+    r.add(
+        "manifest",
+        Status::Pass,
+        format!("{} v{}", manifest.name, manifest.version.as_deref().unwrap_or("?")),
+        vec![],
+    );
     let plugin = Plugin { dir: dir.to_path_buf(), manifest };
 
     // 2. command
@@ -99,7 +104,16 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         if resolve(exe, dir) {
             r.add("command", Status::Pass, plugin.manifest.command.join(" "), vec![]);
         } else {
-            r.add("command", Status::Fail, format!("\"{exe}\" not found on PATH or in the plugin directory"), vec![Problem { path: "command[0]".into(), error: "executable not found".into(), hint: "install it, or use an absolute path or one relative to the plugin directory".into() }]);
+            r.add(
+                "command",
+                Status::Fail,
+                format!("\"{exe}\" not found on PATH or in the plugin directory"),
+                vec![Problem {
+                    path: "command[0]".into(),
+                    error: "executable not found".into(),
+                    hint: "install it, or use an absolute path or one relative to the plugin directory".into(),
+                }],
+            );
             return r.finish();
         }
     }
@@ -143,7 +157,16 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         }
     }
     if !hello {
-        r.add("handshake", Status::Fail, "no hello within 5 s", vec![Problem { path: "$".into(), error: "plugin did not reply to init".into(), hint: r#"read one line from stdin, then print {"type":"hello","protocol":1} and flush"#.into() }]);
+        r.add(
+            "handshake",
+            Status::Fail,
+            "no hello within 5 s",
+            vec![Problem {
+                path: "$".into(),
+                error: "plugin did not reply to init".into(),
+                hint: r#"read one line from stdin, then print {"type":"hello","protocol":1} and flush"#.into(),
+            }],
+        );
         inst.stop();
         return r.finish();
     }
@@ -178,7 +201,11 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
             resized = true;
             inst.send(&HostMsg::Resize { pane: PaneSize { cols: 100, rows: 30 } });
             inst.send(&HostMsg::Context { cwd: Some("/tmp".into()), git: None });
-            inst.send(&HostMsg::Event { event: "click".into(), target: Some("check".into()), data: serde_json::Value::Null });
+            inst.send(&HostMsg::Event {
+                event: "click".into(),
+                target: Some("check".into()),
+                data: serde_json::Value::Null,
+            });
         }
         if Instant::now() >= next_audit {
             next_audit = Instant::now() + Duration::from_millis(500);
@@ -209,10 +236,18 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         match e {
             Event::Invalid { line, problems } => {
                 for p in problems {
-                    bad_msgs.push(Problem { path: p.path.clone(), error: format!("{} (in: {line})", p.error), hint: p.hint.clone() });
+                    bad_msgs.push(Problem {
+                        path: p.path.clone(),
+                        error: format!("{} (in: {line})", p.error),
+                        hint: p.hint.clone(),
+                    });
                 }
             }
-            Event::Denied { kind, fix } => denials.push(Problem { path: format!("permissions ({kind})"), error: format!("plugin sent `{kind}` without permission"), hint: fix.clone() }),
+            Event::Denied { kind, fix } => denials.push(Problem {
+                path: format!("permissions ({kind})"),
+                error: format!("plugin sent `{kind}` without permission"),
+                hint: fix.clone(),
+            }),
             Event::Render { target, .. } => {
                 renders += 1;
                 block_render |= *target == Target::Block;
@@ -235,26 +270,67 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         if block_render {
             r.add("block_action", Status::Pass, "answered invoke with render target=\"block\"", vec![]);
         } else {
-            r.add("block_action", Status::Fail, "no render with target \"block\" after invoke", vec![Problem { path: "$".into(), error: "no block result".into(), hint: r#"answer invoke with {"type":"render","target":"block","view":{…}}"#.into() }]);
+            r.add(
+                "block_action",
+                Status::Fail,
+                "no render with target \"block\" after invoke",
+                vec![Problem {
+                    path: "$".into(),
+                    error: "no block result".into(),
+                    hint: r#"answer invoke with {"type":"render","target":"block","view":{…}}"#.into(),
+                }],
+            );
         }
     } else if no_pane {
         r.add("soak", Status::Pass, "no pane: nothing to render", vec![]);
     } else if let Some((code, ran)) = exited {
         let kind = if plugin.manifest.restart == crate::manifest::Restart::Never { Status::Fail } else { Status::Warn };
-        r.add("soak", kind, format!("exited after {:.1}s with {code:?} (a widget should keep running). stderr:\n{dying_logs}", ran.as_secs_f64()), vec![]);
+        r.add(
+            "soak",
+            kind,
+            format!(
+                "exited after {:.1}s with {code:?} (a widget should keep running). stderr:\n{dying_logs}",
+                ran.as_secs_f64()
+            ),
+            vec![],
+        );
     } else if renders == 0 && r.checks.iter().any(|c| c.name == "messages" && c.status == Status::Fail) {
         r.add("soak", Status::Fail, "no valid render (see messages)", vec![]);
     } else if renders == 0 {
-        r.add("soak", Status::Fail, format!("ran {:.0}s but never rendered", soak.as_secs_f64()), vec![Problem { path: "$".into(), error: "no render message".into(), hint: r#"print {"type":"render","view":{…}} after hello"#.into() }]);
+        r.add(
+            "soak",
+            Status::Fail,
+            format!("ran {:.0}s but never rendered", soak.as_secs_f64()),
+            vec![Problem {
+                path: "$".into(),
+                error: "no render message".into(),
+                hint: r#"print {"type":"render","view":{…}} after hello"#.into(),
+            }],
+        );
     } else {
         let rate = renders as f64 / soak.as_secs_f64().max(1.0);
         if rate > RENDER_BUDGET_PER_S {
-            r.add("soak", Status::Warn, format!("{rate:.0} renders/s; every render re-lays-out the pane, aim for ≤ {RENDER_BUDGET_PER_S}/s"), vec![]);
+            r.add(
+                "soak",
+                Status::Warn,
+                format!("{rate:.0} renders/s; every render re-lays-out the pane, aim for ≤ {RENDER_BUDGET_PER_S}/s"),
+                vec![],
+            );
         } else {
-            r.add("soak", Status::Pass, format!("ran {:.0}s, {renders} renders ({rate:.1}/s)", soak.as_secs_f64()), vec![]);
+            r.add(
+                "soak",
+                Status::Pass,
+                format!("ran {:.0}s, {renders} renders ({rate:.1}/s)", soak.as_secs_f64()),
+                vec![],
+            );
         }
     }
-    r.add("shutdown", if stopped { Status::Pass } else { Status::Fail }, if stopped { "stops on SIGTERM" } else { "still running 4 s after SIGTERM" }, vec![]);
+    r.add(
+        "shutdown",
+        if stopped { Status::Pass } else { Status::Fail },
+        if stopped { "stops on SIGTERM" } else { "still running 4 s after SIGTERM" },
+        vec![],
+    );
 
     // audit
     let mut declared: BTreeSet<&str> = plugin.manifest.permissions.exec.iter().map(|s| base(s)).collect();
@@ -263,10 +339,23 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
     let undeclared: Vec<Problem> = children
         .iter()
         .filter(|c| !declared.contains(c.as_str()))
-        .map(|c| Problem { path: "permissions.exec".into(), error: format!("started `{c}` without declaring it"), hint: format!("add to plugin.toml:\n[permissions]\nexec = [\"{c}\"]") })
+        .map(|c| Problem {
+            path: "permissions.exec".into(),
+            error: format!("started `{c}` without declaring it"),
+            hint: format!("add to plugin.toml:\n[permissions]\nexec = [\"{c}\"]"),
+        })
         .collect();
     if undeclared.is_empty() {
-        r.add("exec audit", Status::Pass, if children.is_empty() { "started no other programs".to_string() } else { format!("started only declared programs ({})", children.iter().cloned().collect::<Vec<_>>().join(", ")) }, vec![]);
+        r.add(
+            "exec audit",
+            Status::Pass,
+            if children.is_empty() {
+                "started no other programs".to_string()
+            } else {
+                format!("started only declared programs ({})", children.iter().cloned().collect::<Vec<_>>().join(", "))
+            },
+            vec![],
+        );
     } else {
         r.add("exec audit", Status::Fail, "started undeclared programs (an audit, not a sandbox)", undeclared);
     }
@@ -274,9 +363,27 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         r.add("net audit", Status::Pass, "no network connections seen", vec![]);
     } else if plugin.manifest.permissions.net.is_empty() {
         let hosts: Vec<_> = sockets.iter().cloned().collect();
-        r.add("net audit", Status::Fail, format!("connected to {} without declaring `net`", hosts.join(", ")), vec![Problem { path: "permissions.net".into(), error: "undeclared network use".into(), hint: "add to plugin.toml:\n[permissions]\nnet = [\"host.example.com\"]".into() }]);
+        r.add(
+            "net audit",
+            Status::Fail,
+            format!("connected to {} without declaring `net`", hosts.join(", ")),
+            vec![Problem {
+                path: "permissions.net".into(),
+                error: "undeclared network use".into(),
+                hint: "add to plugin.toml:\n[permissions]\nnet = [\"host.example.com\"]".into(),
+            }],
+        );
     } else {
-        r.add("net audit", Status::Pass, format!("connections seen: {} (declared: {})", sockets.iter().cloned().collect::<Vec<_>>().join(", "), plugin.manifest.permissions.net.join(", ")), vec![]);
+        r.add(
+            "net audit",
+            Status::Pass,
+            format!(
+                "connections seen: {} (declared: {})",
+                sockets.iter().cloned().collect::<Vec<_>>().join(", "),
+                plugin.manifest.permissions.net.join(", ")
+            ),
+            vec![],
+        );
     }
     let mb = peak_kb as f64 / 1024.0;
     r.peak_rss_mb = Some((mb * 10.0).round() / 10.0);
@@ -315,7 +422,11 @@ fn check_chips(plugin: &Plugin, r: &mut Report) {
     for (i, c) in plugin.manifest.chip.iter().enumerate() {
         let Some(exe) = c.command.first() else { continue };
         if !resolve(exe, &plugin.dir) {
-            problems.push(Problem { path: format!("chip[{i}].command[0]"), error: format!("\"{exe}\" not found on PATH or in the plugin directory"), hint: "install it, or ship a script in the plugin folder".into() });
+            problems.push(Problem {
+                path: format!("chip[{i}].command[0]"),
+                error: format!("\"{exe}\" not found on PATH or in the plugin directory"),
+                hint: "install it, or ship a script in the plugin folder".into(),
+            });
             continue;
         }
         let started = Instant::now();
@@ -378,15 +489,27 @@ fn check_palette(plugin: &Plugin, init: &HostMsg, r: &mut Report) {
                 Ok(Event::Choices(items)) => {
                     got_choices = true;
                     if items.is_empty() {
-                        problems.push(Problem { path: format!("palette[{i}]"), error: "`choices` had no items".into(), hint: r#"send {"type":"choices","items":[{"label":"…"}]}"#.into() });
+                        problems.push(Problem {
+                            path: format!("palette[{i}]"),
+                            error: "`choices` had no items".into(),
+                            hint: r#"send {"type":"choices","items":[{"label":"…"}]}"#.into(),
+                        });
                     }
                     // Picking one: the same process gets the value back.
                     if let Some(c) = items.first() {
-                        inst.send(&HostMsg::Invoke { action: e.id.clone(), block: None, arg: Some(c.value.clone().unwrap_or_else(|| c.label.clone())) });
+                        inst.send(&HostMsg::Invoke {
+                            action: e.id.clone(),
+                            block: None,
+                            arg: Some(c.value.clone().unwrap_or_else(|| c.label.clone())),
+                        });
                     }
                 }
                 Ok(Event::Invalid { problems: ps, line }) => {
-                    problems.extend(ps.into_iter().map(|p| Problem { path: p.path, error: format!("{} (in: {line})", p.error), hint: p.hint }));
+                    problems.extend(ps.into_iter().map(|p| Problem {
+                        path: p.path,
+                        error: format!("{} (in: {line})", p.error),
+                        hint: p.hint,
+                    }));
                 }
                 Ok(Event::Exited { .. }) => break,
                 _ => {}
@@ -402,7 +525,16 @@ fn check_palette(plugin: &Plugin, init: &HostMsg, r: &mut Report) {
     }
     inst.stop();
     if problems.is_empty() {
-        r.add("palette", Status::Pass, format!("{} entr{} answered", plugin.manifest.palette.len(), if plugin.manifest.palette.len() == 1 { "y" } else { "ies" }), vec![]);
+        r.add(
+            "palette",
+            Status::Pass,
+            format!(
+                "{} entr{} answered",
+                plugin.manifest.palette.len(),
+                if plugin.manifest.palette.len() == 1 { "y" } else { "ies" }
+            ),
+            vec![],
+        );
     } else {
         r.add("palette", Status::Fail, format!("{} palette problem(s)", problems.len()), problems);
     }
@@ -441,7 +573,9 @@ fn group_stats(pgid: u32) -> (u64, Vec<String>) {
 
 /// Remote endpoints of the group's sockets (`lsof`; nothing if it is missing).
 fn group_sockets(pgid: u32) -> Vec<String> {
-    let Ok(out) = Command::new("lsof").args(["-nP", "-i", "-a", "-g", &pgid.to_string(), "-Fn"]).output() else { return vec![] };
+    let Ok(out) = Command::new("lsof").args(["-nP", "-i", "-a", "-g", &pgid.to_string(), "-Fn"]).output() else {
+        return vec![];
+    };
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.strip_prefix('n'))

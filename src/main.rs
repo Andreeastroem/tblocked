@@ -482,9 +482,7 @@ impl ApplicationHandler<Wake> for Main {
             }
             dirty = true;
         }
-        if idle
-            && let Some(text) = self.args.typed.take()
-        {
+        if idle && let Some(text) = self.args.typed.take() {
             for c in text.chars() {
                 let key = match c {
                     '\t' => Key::Tab,

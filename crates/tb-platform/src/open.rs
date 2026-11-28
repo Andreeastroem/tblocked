@@ -9,12 +9,8 @@ pub fn open_url(url: &str) {
         log::warn!("not opening {url}: only http(s) links are opened");
         return;
     }
-    let spawned = Command::new("/usr/bin/open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let spawned =
+        Command::new("/usr/bin/open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     match spawned {
         // Reap it off the UI thread.
         Ok(mut c) => {

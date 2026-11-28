@@ -196,7 +196,11 @@ pub struct DecoRule {
 
 impl std::fmt::Debug for DecoRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DecoRule").field("plugin", &self.plugin).field("open", &self.open).field("count", &self.count).finish()
+        f.debug_struct("DecoRule")
+            .field("plugin", &self.plugin)
+            .field("open", &self.open)
+            .field("count", &self.count)
+            .finish()
     }
 }
 
@@ -315,7 +319,7 @@ impl PaneUi {
 
     /// Drop state of blocks that are gone (evicted, ⌘K).
     pub fn prune(&mut self, s: &Session) {
-        if self.results.len() > 0 && self.results.keys().any(|id| !s.blocks.iter().any(|b| b.id == *id)) {
+        if !self.results.is_empty() && self.results.keys().any(|id| !s.blocks.iter().any(|b| b.id == *id)) {
             self.results.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));
         }
         if self.deco_counts.len() > s.blocks.len() {

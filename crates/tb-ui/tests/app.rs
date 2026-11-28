@@ -253,7 +253,8 @@ fn wait(a: &mut App, what: &str, cond: impl Fn(&App) -> bool) {
         if Instant::now() >= deadline {
             let p = a.focused_pane();
             let t = p.term();
-            let blocks: Vec<_> = t.session.blocks.iter().map(|b| (b.command.clone(), b.live, b.out.plain_text())).collect();
+            let blocks: Vec<_> =
+                t.session.blocks.iter().map(|b| (b.command.clone(), b.live, b.out.plain_text())).collect();
             panic!(
                 "timed out waiting for {what}: phase {:?}, mode {:?}, blocks {blocks:?}, toasts {:?}, screen {:?}",
                 t.session.phase,
@@ -286,8 +287,8 @@ fn has(a: &App, want: impl Fn(&Hit) -> bool) -> bool {
 
 #[test]
 fn blocks_fold_select_search_filter() {
-    use tb_app::{BlockPart, PaneButton, SearchPart};
     use tb_app::view::StatusFilter;
+    use tb_app::{BlockPart, PaneButton, SearchPart};
     let mut a = app(None, None);
     let id = a.focused_id();
     for cmd in ["seq 1 400", "echo hello; false", "printf 'see src/main.rs:3:5 here\\n'"] {
@@ -756,7 +757,8 @@ fn layouts_can_be_saved_deleted_undone_and_set_as_startup() {
 fn the_startup_layout_opens_when_there_is_no_saved_session() {
     let dir = tmp("layouts-startup");
     let cfg = dir.join("config.toml");
-    std::fs::write(&cfg, format!("{}\n", LAYOUT_CFG.replace("startup_layout = \"\"", "startup_layout = \"dev\""))).unwrap();
+    std::fs::write(&cfg, format!("{}\n", LAYOUT_CFG.replace("startup_layout = \"\"", "startup_layout = \"dev\"")))
+        .unwrap();
     let a = app(Some(&cfg), None);
     assert_eq!(a.tabs.len(), 1);
     assert_eq!(a.tab().tree.leaves().len(), 3, "the layout, not a single terminal");
@@ -843,15 +845,26 @@ for line in sys.stdin:
     assert_eq!(a.panes[&term].ui.block_actions.len(), 1);
     typ(&mut a, "echo hi");
     key(&mut a, Key::Enter, Mods::default());
-    wait(&mut a, "the block finished", |a| a.panes[&term].term().session.blocks.iter().any(|b| b.command == "echo hi" && !b.live));
+    wait(&mut a, "the block finished", |a| {
+        a.panes[&term].term().session.blocks.iter().any(|b| b.command == "echo hi" && !b.live)
+    });
     let block = a.panes[&term].term().session.blocks.iter().find(|b| b.command == "echo hi").unwrap().id;
     a.block_action(term, block, tb_app::BlockAction::Plugin(0));
     relayout(&mut a); // "running…" is laid out under the block
-    wait(&mut a, "the answer", |a| a.panes[&term].ui.results.get(&block).is_some_and(|r| r.view.text().contains("got: echo hi")));
+    wait(&mut a, "the answer", |a| {
+        a.panes[&term].ui.results.get(&block).is_some_and(|r| r.view.text().contains("got: echo hi"))
+    });
     assert!(a.panes[&term].ui.results[&block].view.text().contains("output: hi"));
     relayout(&mut a);
     // ✕ removes it.
-    let hit = a.geometry.hits.iter().rev().find(|(_, h)| matches!(h, tb_app::Hit::Block(_, _, tb_app::BlockPart::CloseResult))).map(|(r, _)| *r).expect("a close hit");
+    let hit = a
+        .geometry
+        .hits
+        .iter()
+        .rev()
+        .find(|(_, h)| matches!(h, tb_app::Hit::Block(_, _, tb_app::BlockPart::CloseResult)))
+        .map(|(r, _)| *r)
+        .expect("a close hit");
     a.pointer_moved((hit.x + hit.w / 2.0, hit.y + hit.h / 2.0), Mods::default());
     a.pointer_down(MouseButton::Left, Mods::default());
     assert!(a.panes[&term].ui.results.is_empty());
@@ -874,7 +887,9 @@ fn plugin_decorations_count_lines_in_the_block_header() {
     let term = *a.panes.keys().next().unwrap();
     typ(&mut a, "printf 'error: a\\nerror: b\\nfine\\nsee src/lib.rs now\\n'");
     key(&mut a, Key::Enter, Mods::default());
-    wait(&mut a, "the counts", |a| a.panes[&term].ui.deco_counts.values().any(|v| v.iter().any(|(l, _, n)| l == "error" && *n == 2)));
+    wait(&mut a, "the counts", |a| {
+        a.panes[&term].ui.deco_counts.values().any(|v| v.iter().any(|(l, _, n)| l == "error" && *n == 2))
+    });
     // The link rule is compiled for the block list (a unit test checks the spans).
     assert_eq!(a.panes[&term].ui.decorations.iter().filter(|r| r.open).count(), 1);
 }

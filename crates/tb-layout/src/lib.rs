@@ -284,7 +284,14 @@ fn fixed_height(node: &Node, gap: f32, fixed: &dyn Fn(PaneId) -> Option<f32>) ->
     }
 }
 
-fn place(node: &Node, area: Rect, gap: f32, fixed: &dyn Fn(PaneId) -> Option<f32>, path: &mut Vec<usize>, out: &mut Placed) {
+fn place(
+    node: &Node,
+    area: Rect,
+    gap: f32,
+    fixed: &dyn Fn(PaneId) -> Option<f32>,
+    path: &mut Vec<usize>,
+    out: &mut Placed,
+) {
     match node {
         Node::Leaf(p) => out.panes.push((*p, area)),
         Node::Split { dir, children } => {

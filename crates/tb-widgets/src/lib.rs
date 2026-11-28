@@ -12,7 +12,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+use sysinfo::{
+    CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
+};
 use tb_plugin::view::{Cell, Series};
 use tb_plugin::{Tone, ViewNode};
 
@@ -126,7 +128,12 @@ pub struct GitInfo {
 /// `git status` for `cwd`. One short process; the app runs it off the UI thread.
 pub fn git_status(cwd: &Path) -> GitInfo {
     let mut info = GitInfo { cwd: cwd.display().to_string(), ..Default::default() };
-    let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(cwd).args(["status", "--porcelain=v1", "-b"]).output();
+    let out = Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(cwd)
+        .args(["status", "--porcelain=v1", "-b"])
+        .output();
     let Ok(out) = out else {
         info.not_a_repo = true;
         return info;
@@ -200,7 +207,11 @@ impl Collector {
     /// Resident memory of one process, in bytes (a targeted refresh, not a full walk).
     pub fn rss(&mut self, pid: u32) -> Option<u64> {
         let pid = sysinfo::Pid::from_u32(pid);
-        self.sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
         self.sys.process(pid).map(|p| p.memory())
     }
 
@@ -222,7 +233,7 @@ impl Collector {
             Kind::Network => {
                 self.nets.refresh(true);
                 let (mut d, mut u) = (0u64, 0u64);
-                for (_, n) in self.nets.iter() {
+                for n in self.nets.values() {
                     d += n.received();
                     u += n.transmitted();
                 }
@@ -256,9 +267,18 @@ impl Collector {
     fn cpu_view(&self) -> ViewNode {
         let last = self.cpu.back().copied().unwrap_or(0.0);
         let mut children = vec![
-            ViewNode::Stat { label: "CPU".into(), value: format!("{last:.0}"), unit: Some("%".into()), tone: Some(tone_for(last)) },
+            ViewNode::Stat {
+                label: "CPU".into(),
+                value: format!("{last:.0}"),
+                unit: Some("%".into()),
+                tone: Some(tone_for(last)),
+            },
             ViewNode::Sparkline {
-                series: vec![Series { name: "cpu".into(), values: self.cpu.iter().copied().collect(), tone: Some(Tone::Accent) }],
+                series: vec![Series {
+                    name: "cpu".into(),
+                    values: self.cpu.iter().copied().collect(),
+                    tone: Some(Tone::Accent),
+                }],
                 unit: Some("%".into()),
                 step: Some(1.0),
                 x: None,
@@ -267,7 +287,12 @@ impl Collector {
             ViewNode::Divider {},
         ];
         for (i, c) in self.cores.iter().enumerate() {
-            children.push(ViewNode::Bar { value: *c as f64, max: 100.0, label: Some(format!("core {i}")), tone: Some(tone_for(*c as f64)) });
+            children.push(ViewNode::Bar {
+                value: *c as f64,
+                max: 100.0,
+                label: Some(format!("core {i}")),
+                tone: Some(tone_for(*c as f64)),
+            });
         }
         ViewNode::Col { children, gap: None }
     }
@@ -279,10 +304,19 @@ impl Collector {
         ViewNode::Col {
             gap: None,
             children: vec![
-                ViewNode::Stat { label: "memory".into(), value: format!("{} / {}", bytes(used), bytes(total)), unit: None, tone: Some(tone_for(last)) },
+                ViewNode::Stat {
+                    label: "memory".into(),
+                    value: format!("{} / {}", bytes(used), bytes(total)),
+                    unit: None,
+                    tone: Some(tone_for(last)),
+                },
                 ViewNode::Bar { value: last, max: 100.0, label: Some("RAM".into()), tone: Some(tone_for(last)) },
                 ViewNode::Sparkline {
-                    series: vec![Series { name: "used".into(), values: self.mem.iter().copied().collect(), tone: Some(Tone::Accent2) }],
+                    series: vec![Series {
+                        name: "used".into(),
+                        values: self.mem.iter().copied().collect(),
+                        tone: Some(Tone::Accent2),
+                    }],
                     unit: Some("%".into()),
                     step: Some(1.0),
                     x: None,
@@ -301,14 +335,32 @@ impl Collector {
                 ViewNode::Row {
                     gap: None,
                     children: vec![
-                        ViewNode::Stat { label: "down".into(), value: format!("{}/s", bytes(d)), unit: None, tone: Some(Tone::Ok) },
-                        ViewNode::Stat { label: "up".into(), value: format!("{}/s", bytes(u)), unit: None, tone: Some(Tone::Accent2) },
+                        ViewNode::Stat {
+                            label: "down".into(),
+                            value: format!("{}/s", bytes(d)),
+                            unit: None,
+                            tone: Some(Tone::Ok),
+                        },
+                        ViewNode::Stat {
+                            label: "up".into(),
+                            value: format!("{}/s", bytes(u)),
+                            unit: None,
+                            tone: Some(Tone::Accent2),
+                        },
                     ],
                 },
                 ViewNode::Sparkline {
                     series: vec![
-                        Series { name: "down".into(), values: self.down.iter().copied().collect(), tone: Some(Tone::Ok) },
-                        Series { name: "up".into(), values: self.up.iter().copied().collect(), tone: Some(Tone::Accent2) },
+                        Series {
+                            name: "down".into(),
+                            values: self.down.iter().copied().collect(),
+                            tone: Some(Tone::Ok),
+                        },
+                        Series {
+                            name: "up".into(),
+                            values: self.up.iter().copied().collect(),
+                            tone: Some(Tone::Accent2),
+                        },
                     ],
                     unit: Some("B/s".into()),
                     step: Some(1.0),
@@ -335,7 +387,11 @@ impl Collector {
             .filter(|p| seen.insert(p.pid()))
             .map(|p| {
                 let c = p.cpu_usage() as f64;
-                let cpu = if ready { Cell::Toned { text: format!("{c:.0}%"), tone: Some(tone_for(c)) } } else { Cell::Plain("–".into()) };
+                let cpu = if ready {
+                    Cell::Toned { text: format!("{c:.0}%"), tone: Some(tone_for(c)) }
+                } else {
+                    Cell::Plain("–".into())
+                };
                 vec![
                     Cell::Plain(p.name().to_string_lossy().into_owned()),
                     cpu,
@@ -344,7 +400,11 @@ impl Collector {
                 ]
             })
             .collect();
-        ViewNode::Table { columns: vec!["process".into(), "cpu".into(), "mem".into(), "pid".into()], rows, actions: None }
+        ViewNode::Table {
+            columns: vec!["process".into(), "cpu".into(), "mem".into(), "pid".into()],
+            rows,
+            actions: None,
+        }
     }
 }
 
@@ -353,10 +413,7 @@ const PROCESS_ROWS: usize = 60;
 
 fn clock_now() -> String {
     // Local time without a time crate: ask libc.
-    unsafe {
-        let t = libc_time();
-        t
-    }
+    unsafe { libc_time() }
 }
 
 unsafe fn libc_time() -> String {
@@ -378,7 +435,19 @@ unsafe fn libc_time() -> String {
         gmtoff: i64,
         zone: *const u8,
     }
-    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    let mut tm = Tm {
+        sec: 0,
+        min: 0,
+        hour: 0,
+        mday: 0,
+        mon: 0,
+        year: 0,
+        wday: 0,
+        yday: 0,
+        isdst: 0,
+        gmtoff: 0,
+        zone: std::ptr::null(),
+    };
     let t = unsafe { time(std::ptr::null_mut()) };
     unsafe { localtime_r(&t, &mut tm) };
     const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -414,11 +483,20 @@ pub fn git_view(info: Option<&GitInfo>) -> ViewNode {
             gap: None,
             children: vec![
                 ViewNode::Text { value: "not a git repository".into(), tone: Some(Tone::Dim), size: None },
-                ViewNode::Text { value: g.cwd.clone(), tone: Some(Tone::Dim), size: Some(tb_plugin::view::Size::Small) },
+                ViewNode::Text {
+                    value: g.cwd.clone(),
+                    tone: Some(Tone::Dim),
+                    size: Some(tb_plugin::view::Size::Small),
+                },
             ],
         };
     }
-    let mut head = vec![ViewNode::Stat { label: "branch".into(), value: g.branch.clone().unwrap_or_default(), unit: None, tone: Some(Tone::Accent) }];
+    let mut head = vec![ViewNode::Stat {
+        label: "branch".into(),
+        value: g.branch.clone().unwrap_or_default(),
+        unit: None,
+        tone: Some(Tone::Accent),
+    }];
     if g.ahead > 0 {
         head.push(ViewNode::Badge { text: format!("↑{}", g.ahead), tone: Some(Tone::Ok) });
     }
@@ -484,7 +562,10 @@ mod tests {
         parse_git("## main...origin/main [ahead 2, behind 1]\n M src/a.rs\n?? new.txt\nA  b.rs\n", &mut g);
         assert_eq!(g.branch.as_deref(), Some("main"));
         assert_eq!((g.ahead, g.behind), (2, 1));
-        assert_eq!(g.changes, vec![("M".into(), "src/a.rs".into()), ("??".into(), "new.txt".into()), ("A".into(), "b.rs".into())]);
+        assert_eq!(
+            g.changes,
+            vec![("M".into(), "src/a.rs".into()), ("??".into(), "new.txt".into()), ("A".into(), "b.rs".into())]
+        );
         let v = git_view(Some(&g));
         assert!(v.text().contains("src/a.rs"));
     }

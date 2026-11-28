@@ -57,7 +57,9 @@ pub fn parse_all(layouts: &std::collections::BTreeMap<String, toml::Value>) -> (
             warnings.push(format!("layouts.{name}: must be a table with `split` / `panes` or `type`"));
             continue;
         };
-        if table.contains_key("split") && !table.get("panes").is_some_and(|p| p.as_array().is_some_and(|a| !a.is_empty())) {
+        if table.contains_key("split")
+            && !table.get("panes").is_some_and(|p| p.as_array().is_some_and(|a| !a.is_empty()))
+        {
             warnings.push(format!("layouts.{name}: `split` needs `panes = [ … ]` (and optionally `sizes = [ … ]`)"));
             continue;
         }
@@ -173,7 +175,10 @@ impl App {
         match leaf.kind.as_str() {
             "widget" => match leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name) {
                 Some(k) => return self.make_widget(Source::Builtin(k)),
-                None => warnings.push(format!("unknown widget \"{}\" (a terminal opens instead)", leaf.widget.as_deref().unwrap_or(""))),
+                None => warnings.push(format!(
+                    "unknown widget \"{}\" (a terminal opens instead)",
+                    leaf.widget.as_deref().unwrap_or("")
+                )),
             },
             "plugin" => {
                 if let Some(n) = &leaf.plugin {
@@ -243,7 +248,7 @@ impl App {
             return true;
         };
         let leaves = tree.leaves();
-        let tab = Tab { tree, focused: leaves[0], magnify: None, name: Some(def.name.clone()).filter(|_| false) };
+        let tab = Tab { tree, focused: leaves[0], magnify: None, name: None };
         match how {
             OpenIn::NewTab => {
                 self.tabs.push(tab);
@@ -317,7 +322,8 @@ impl App {
             LayoutsHit::Save => {
                 // Ask for a name in the palette's input step.
                 let stage = self.palette_stage(crate::palette::StageKind::LayoutSave);
-                self.overlay = Some(Overlay::Palette(crate::palette::Palette { stage: Some(stage), ..Default::default() }));
+                self.overlay =
+                    Some(Overlay::Palette(crate::palette::Palette { stage: Some(stage), ..Default::default() }));
             }
         }
         true
@@ -389,8 +395,12 @@ impl App {
         let spec = self.tab().tree.to_spec(&mut |id| {
             if let Some(w) = self.widgets.get(&id) {
                 return match &w.source {
-                    Source::Builtin(k) => LeafSpec { kind: "widget".into(), widget: Some(k.name().into()), ..Default::default() },
-                    Source::Plugin(n) => LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() },
+                    Source::Builtin(k) => {
+                        LeafSpec { kind: "widget".into(), widget: Some(k.name().into()), ..Default::default() }
+                    }
+                    Source::Plugin(n) => {
+                        LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() }
+                    }
                     Source::Manager => LeafSpec { kind: "manager".into(), ..Default::default() },
                 };
             }
@@ -476,7 +486,8 @@ panes = [{ type = "terminal", title = "shell", run = "ls" }, { type = "widget", 
 
     #[test]
     fn broken_layouts_are_reported_not_fatal() {
-        let (l, w) = layouts("[layouts.bad]\nsplit = \"row\"\n\n[layouts.ok]\ntype = \"terminal\"\nopen_in = \"sideways\"\n");
+        let (l, w) =
+            layouts("[layouts.bad]\nsplit = \"row\"\n\n[layouts.ok]\ntype = \"terminal\"\nopen_in = \"sideways\"\n");
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].name, "ok");
         assert_eq!(w.len(), 2, "{w:?}");
@@ -484,7 +495,9 @@ panes = [{ type = "terminal", title = "shell", run = "ls" }, { type = "widget", 
 
     #[test]
     fn a_tree_round_trips_through_toml() {
-        let (l, _) = layouts("[layouts.a]\nsplit = \"col\"\nsizes = [1, 1]\npanes = [{ type = \"terminal\" }, { type = \"widget\", widget = \"git\" }]\n");
+        let (l, _) = layouts(
+            "[layouts.a]\nsplit = \"col\"\nsizes = [1, 1]\npanes = [{ type = \"terminal\" }, { type = \"widget\", widget = \"git\" }]\n",
+        );
         let t = table_of(&l[0].root, "", OpenIn::NewTab);
         let text = tb_config::with_layout("[general]\nfont_size = 14\n", "a", &t).unwrap();
         assert!(text.contains("font_size = 14"));

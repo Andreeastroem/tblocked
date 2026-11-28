@@ -12,10 +12,10 @@ use tb_scene::{CellMetrics, Layer, Quad, Rect};
 use tb_term::{GridSize, Session};
 
 use crate::Tones;
-use crate::width as tb_scene_width;
 use crate::find::{Bar, bar_hits, bar_layout, draw_bar};
 use crate::list::{ListCtx, Plan};
 use crate::paint::{Painter, draw_grid};
+use crate::width as tb_scene_width;
 
 pub use crate::paint::{Clock, set_clock, short_path};
 
@@ -185,7 +185,15 @@ pub(crate) fn draw_pane(pane: &TerminalPane, a: &PaneArea, c: &PaneCtx, t: &Tone
                 let mut l = Layer { clip: Some(a.clip), ..Default::default() };
                 let w = tb_scene_width(&hint) as f32 * a.small.width;
                 let x = (ar.list.x + ar.list.w - w).max(ar.list.x);
-                crate::small_text(&mut l, a.small, x, ar.list.y + ar.list.h + 6.0 * sc + ((ch - a.small.height) / 2.0).round(), &hint, t.dim, ar.list.w);
+                crate::small_text(
+                    &mut l,
+                    a.small,
+                    x,
+                    ar.list.y + ar.list.h + 6.0 * sc + ((ch - a.small.height) / 2.0).round(),
+                    &hint,
+                    t.dim,
+                    ar.list.w,
+                );
                 out.layers.push(l);
             }
         }

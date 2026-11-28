@@ -12,7 +12,7 @@ pub mod scaffold;
 pub mod view;
 
 pub use manifest::{Manifest, Restart};
-pub use protocol::{HostMsg, PluginMsg, PROTOCOL};
+pub use protocol::{HostMsg, PROTOCOL, PluginMsg};
 pub use view::{Tone, ViewNode};
 
 /// Directory scanned for plugins: `~/.config/tblocked/plugins`.

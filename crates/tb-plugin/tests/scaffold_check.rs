@@ -12,7 +12,9 @@ fn tmp(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn scaffolds_pass_check() {
-    for (lang, bin) in [(scaffold::Lang::Bash, "bash"), (scaffold::Lang::Python, "python3"), (scaffold::Lang::Ts, "node")] {
+    for (lang, bin) in
+        [(scaffold::Lang::Bash, "bash"), (scaffold::Lang::Python, "python3"), (scaffold::Lang::Ts, "node")]
+    {
         if std::process::Command::new(bin).arg("--version").output().is_err() {
             continue;
         }

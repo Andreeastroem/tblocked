@@ -126,7 +126,8 @@ impl WidgetPane {
     /// What to draw: the plugin's view, or the crash report.
     pub fn display_view(&self) -> ViewNode {
         let Status::Crashed(msg) = &self.status else { return self.view.clone() };
-        let mut children = vec![ViewNode::Text { value: "this plugin stopped".into(), tone: Some(Tone::Err), size: None }];
+        let mut children =
+            vec![ViewNode::Text { value: "this plugin stopped".into(), tone: Some(Tone::Err), size: None }];
         for line in msg.lines() {
             children.push(ViewNode::Text { value: line.to_string(), tone: Some(Tone::Dim), size: None });
         }
@@ -158,7 +159,8 @@ impl WidgetPane {
 
     /// Sort by column `col`; again on the same column reverses it.
     pub fn sort_by(&mut self, col: usize) {
-        let current = self.sort.or_else(|| matches!(self.source, Source::Builtin(Kind::Processes)).then_some((1, true)));
+        let current =
+            self.sort.or_else(|| matches!(self.source, Source::Builtin(Kind::Processes)).then_some((1, true)));
         self.sort = Some(match current {
             Some((c, d)) if c == col => (c, !d),
             _ => (col, crate::tablesort::first_direction(&self.raw, col)),
@@ -270,7 +272,11 @@ impl App {
         self.palette_plugins =
             all.iter().filter(|p| !p.manifest.palette.is_empty() && !p.manifest.command.is_empty()).cloned().collect();
         self.rebuild_chip_sources(&all);
-        self.block_plugins = all.iter().filter(|p| p.manifest.block_action.is_some() && !p.manifest.command.is_empty()).cloned().collect();
+        self.block_plugins = all
+            .iter()
+            .filter(|p| p.manifest.block_action.is_some() && !p.manifest.command.is_empty())
+            .cloned()
+            .collect();
         self.deco_rules = std::sync::Arc::new(
             all.iter()
                 .flat_map(|p| p.manifest.decoration.iter().map(move |d| (p, d)))
@@ -288,8 +294,10 @@ impl App {
                 .collect(),
         );
         self.sync_block_actions();
-        self.plugin_widgets =
-            all.into_iter().filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty()).collect();
+        self.plugin_widgets = all
+            .into_iter()
+            .filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty())
+            .collect();
     }
 
     pub fn widget_title(&self, id: PaneId) -> Option<String> {
@@ -310,9 +318,11 @@ impl App {
         match self.widgets.get(&id).map(|w| &w.source) {
             Some(Source::Builtin(k)) => k.icon().to_string(),
             Some(Source::Manager) => "⬡".to_string(),
-            Some(Source::Plugin(n)) => {
-                self.plugin_widgets.iter().find(|p| p.manifest.name == *n).map_or("◇".into(), |p| p.manifest.icon_glyph())
-            }
+            Some(Source::Plugin(n)) => self
+                .plugin_widgets
+                .iter()
+                .find(|p| p.manifest.name == *n)
+                .map_or("◇".into(), |p| p.manifest.icon_glyph()),
             None => "◇".into(),
         }
     }
@@ -429,10 +439,10 @@ impl App {
             match &w.source {
                 Source::Builtin(k) if visible => min(self.kind_due.get(k).copied().unwrap_or(now)),
                 Source::Plugin(_) => {
-                    if let Some(t) = w.restart_at {
-                        if visible {
-                            min(t);
-                        }
+                    if let Some(t) = w.restart_at
+                        && visible
+                    {
+                        min(t);
                     }
                     if let Some(t) = w.hello_by {
                         min(t);
@@ -479,7 +489,11 @@ impl App {
             if k == Kind::Git {
                 if !self.git_busy {
                     self.git_busy = true;
-                    let cwd = self.panes.get(&self.last_terminal).and_then(|p| p.cwd.clone()).unwrap_or_else(|| self.home.clone());
+                    let cwd = self
+                        .panes
+                        .get(&self.last_terminal)
+                        .and_then(|p| p.cwd.clone())
+                        .unwrap_or_else(|| self.home.clone());
                     let (tx, wake) = (self.git_tx.clone(), self.wake.clone());
                     std::thread::spawn(move || {
                         let _ = tx.send(tb_widgets::git_status(&cwd));
@@ -696,14 +710,19 @@ impl App {
                 | Event::Invalid { .. }) => redraw |= self.plugin_effect(&name, ev),
                 Event::Exited { code, signal, ran } => {
                     let Some(w) = self.widgets.get_mut(&id) else { continue };
-                    let stderr = w.inst.as_ref().map(|i| i.logs.lock().unwrap().stderr.last(4).join("\n")).unwrap_or_default();
+                    let stderr =
+                        w.inst.as_ref().map(|i| i.logs.lock().unwrap().stderr.last(4).join("\n")).unwrap_or_default();
                     let policy = w.inst.as_ref().map(|i| i.plugin.manifest.restart).unwrap_or(Restart::Never);
                     w.inst = None;
                     w.hello_by = None;
                     if ran > Duration::from_secs(60) {
                         w.restarts = 0;
                     }
-                    let mut msg = format!("exited with {} after {:.0}s", code.map(|c| c.to_string()).or(signal.map(|s| format!("signal {s}"))).unwrap_or_default(), ran.as_secs_f64());
+                    let mut msg = format!(
+                        "exited with {} after {:.0}s",
+                        code.map(|c| c.to_string()).or(signal.map(|s| format!("signal {s}"))).unwrap_or_default(),
+                        ran.as_secs_f64()
+                    );
                     if !stderr.is_empty() {
                         msg += &format!("\n{stderr}");
                     }
@@ -757,7 +776,11 @@ impl App {
             }
             "case" | "regex" => {
                 if let Some(f) = self.widgets.get_mut(&id).and_then(|w| w.find.as_mut()) {
-                    if act == "case" { f.case = !f.case } else { f.regex = !f.regex }
+                    if act == "case" {
+                        f.case = !f.case
+                    } else {
+                        f.regex = !f.regex
+                    }
                     f.current = 0;
                     f.jump = true;
                 }
@@ -768,7 +791,13 @@ impl App {
     }
 
     /// Keys while a widget pane's find bar is open. None: not consumed.
-    pub(crate) fn widget_find_key(&mut self, id: PaneId, key: &crate::Key, text: Option<&str>, mods: &crate::Mods) -> Option<bool> {
+    pub(crate) fn widget_find_key(
+        &mut self,
+        id: PaneId,
+        key: &crate::Key,
+        text: Option<&str>,
+        mods: &crate::Mods,
+    ) -> Option<bool> {
         use crate::Key;
         use crate::field::Edit;
         let f = self.widgets.get_mut(&id)?.find.as_mut()?;

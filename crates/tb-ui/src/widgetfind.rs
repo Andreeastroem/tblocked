@@ -46,7 +46,10 @@ pub(crate) fn split(body: Rect, open: bool, w: &Window) -> (Option<Bar>, Rect) {
     right -= count_w;
     let count = (right, body.y + pad + ((row - m.height) / 2.0).round());
     let field = Rect::new(body.x, body.y + pad, (right - body.x - 6.0 * s).max(4.0 * m.width), row);
-    (Some(Bar { rect, field, case, regex, count, prev, next, close }), Rect::new(body.x, body.y + h, body.w, (body.h - h).max(0.0)))
+    (
+        Some(Bar { rect, field, case, regex, count, prev, next, close }),
+        Rect::new(body.x, body.y + h, body.w, (body.h - h).max(0.0)),
+    )
 }
 
 /// The matcher for the bar's query (None when empty or an invalid regex).
@@ -67,7 +70,15 @@ pub(crate) fn hit_ids(b: &Bar) -> Vec<(Rect, &'static str)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw(b: &Bar, f: &WidgetFind, matches: usize, pointer: (f32, f32), t: &Tones, m: CellMetrics, s: f32) -> Layer {
+pub(crate) fn draw(
+    b: &Bar,
+    f: &WidgetFind,
+    matches: usize,
+    pointer: (f32, f32),
+    t: &Tones,
+    m: CellMetrics,
+    s: f32,
+) -> Layer {
     let mut l = Layer { clip: Some(b.rect), ..Default::default() };
     draw_field(&mut l, b.field, &f.field, "search this pane  (↩ next · ⇧↩ previous)", true, false, m, s, t);
     draw_control(&mut l, b.case, "Aa", f.case, pointer, m, s, t);
@@ -82,6 +93,14 @@ pub(crate) fn draw(b: &Bar, f: &WidgetFind, matches: usize, pointer: (f32, f32),
     } else {
         format!("{} / {matches}", f.current.min(matches - 1) + 1)
     };
-    small_text(&mut l, m, b.count.0, b.count.1, &text, if matches == 0 && !f.field.text().is_empty() { t.warn } else { t.dim }, 14.0 * m.width);
+    small_text(
+        &mut l,
+        m,
+        b.count.0,
+        b.count.1,
+        &text,
+        if matches == 0 && !f.field.text().is_empty() { t.warn } else { t.dim },
+        14.0 * m.width,
+    );
     l
 }

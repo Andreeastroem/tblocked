@@ -13,8 +13,8 @@ use tb_app::view::{FOLD_HEAD, FOLD_TAIL, Focus, PaneUi, ScrollTarget};
 use tb_app::{BlockAction, BlockPart, Hit, InputMode, ListGeom};
 use tb_layout::PaneId;
 use tb_scene::{CellMetrics, FontStyle, Layer, Quad, Rect, Rgba};
-use tb_term::search::{Matcher, Query};
 use tb_term::blocks::char_width;
+use tb_term::search::{Matcher, Query};
 use tb_term::{Block, BlockKind, FrozenLines, Session};
 use unicode_width::UnicodeWidthChar;
 
@@ -53,11 +53,23 @@ pub(crate) struct Link {
 pub(crate) enum Kind {
     Header,
     /// Wrapped row `k` of the command, bytes `a..e`.
-    Command { k: usize, a: usize, e: usize },
+    Command {
+        k: usize,
+        a: usize,
+        e: usize,
+    },
     /// A logical output line, drawn from `y` (its first row; may start above the view).
-    Line { line: usize, cols: u16, numbered: bool, links: Vec<Link> },
+    Line {
+        line: usize,
+        cols: u16,
+        numbered: bool,
+        links: Vec<Link>,
+    },
     Dropped(u64),
-    FoldRow { hidden: usize, matches: usize },
+    FoldRow {
+        hidden: usize,
+        matches: usize,
+    },
     Collapsed(usize),
     Gap(usize),
     NoLines,
@@ -120,7 +132,15 @@ enum Seg<'a> {
 /// Rows a plugin's result takes: a label row plus its view (at most 40 rows).
 fn result_rows(view: &tb_plugin::ViewNode, c: &ListCtx, cols: u16) -> f32 {
     let t = Tones::sizing();
-    let ctx = crate::viewdraw::ViewCtx { t: &t, cell: c.cell, small: c.small, scale: c.scale, pointer: (-1.0, -1.0), find: None, find_cur: 0 };
+    let ctx = crate::viewdraw::ViewCtx {
+        t: &t,
+        cell: c.cell,
+        small: c.small,
+        scale: c.scale,
+        pointer: (-1.0, -1.0),
+        find: None,
+        find_cur: 0,
+    };
     let area = Rect::new(0.0, 0.0, cols.saturating_sub(NUM_CELLS) as f32 * c.cell.width, 1.0e6);
     let h = crate::viewdraw::draw(view, area, 0.0, &ctx).height;
     1.0 + (h / c.cell.height).ceil().min(40.0)
@@ -253,7 +273,15 @@ pub(crate) fn links_in(s: &str, rules: &[tb_app::view::DecoRule]) -> Vec<Link> {
 
 /// Lay out the visible part of the block list in `list`. `clip` is the pane content
 /// (block highlights and the gutter span it).
-pub(crate) fn plan(pane: &tb_app::TerminalPane, s: &Session, list: Rect, clip: Rect, cols: u16, cell: CellMetrics, c: &ListCtx) -> Plan {
+pub(crate) fn plan(
+    pane: &tb_app::TerminalPane,
+    s: &Session,
+    list: Rect,
+    clip: Rect,
+    cols: u16,
+    cell: CellMetrics,
+    c: &ListCtx,
+) -> Plan {
     let ui = &pane.ui;
     let ch = cell.height;
     let sc = c.scale;
@@ -377,7 +405,9 @@ pub(crate) fn plan(pane: &tb_app::TerminalPane, s: &Session, list: Rect, clip: R
         let b = &s.blocks[pl.b];
         let r = Rect::new(clip.x, list.y, clip.w, ch);
         // The pinned header covers what is under it.
-        p.hits.retain(|(h, hit)| !(h.y < r.y + r.h && h.y + h.h > r.y && !matches!(hit, Hit::Block(_, _, BlockPart::Area))));
+        p.hits.retain(|(h, hit)| {
+            !(h.y < r.y + r.h && h.y + h.h > r.y && !matches!(hit, Hit::Block(_, _, BlockPart::Area)))
+        });
         p.hits.push((r, Hit::Block(c.id, b.id, BlockPart::Sticky)));
         for (a, br, _) in block_buttons(b, ui, list.x + list.w, list.y, c) {
             p.hits.push((br, Hit::Block(c.id, b.id, BlockPart::Action(a))));
@@ -419,14 +449,7 @@ pub(crate) fn plan(pane: &tb_app::TerminalPane, s: &Session, list: Rect, clip: R
         p.hits.push((Rect::new(gutter.x - 3.0 * sc, gutter.y, gutter.w + 6.0 * sc, gutter.h), Hit::Gutter(c.id)));
     }
 
-    p.geom = Some(ListGeom {
-        total,
-        view,
-        scroll,
-        max_scroll,
-        sticky: p.sticky.map(|(i, _)| s.blocks[i].id),
-        gutter,
-    });
+    p.geom = Some(ListGeom { total, view, scroll, max_scroll, sticky: p.sticky.map(|(i, _)| s.blocks[i].id), gutter });
     p
 }
 
@@ -465,7 +488,10 @@ fn emit(
     match seg {
         Seg::Header => {
             p.rows.push(Row { y: sy, b: i, kind: Kind::Header });
-            p.hits.push((Rect::new(list.x - 8.0 * c.scale, sy, list.w + 8.0 * c.scale, ch), Hit::Block(c.id, b.id, BlockPart::Header)));
+            p.hits.push((
+                Rect::new(list.x - 8.0 * c.scale, sy, list.w + 8.0 * c.scale, ch),
+                Hit::Block(c.id, b.id, BlockPart::Header),
+            ));
             if shows_buttons(p_ui, b.id, c.hover) {
                 for (a, r, _) in block_buttons(b, p_ui, list.x + list.w, sy, c) {
                     p.hits.push((r, Hit::Block(c.id, b.id, BlockPart::Action(a))));
@@ -607,7 +633,13 @@ fn plugin_action_applies(b: &Block, when: tb_plugin::manifest::When) -> bool {
 
 /// The buttons of a block header, right-aligned at `right` (FEATURES §3): (action, rect,
 /// label), left to right.
-pub(crate) fn block_buttons(b: &Block, ui: &PaneUi, right: f32, y: f32, c: &ListCtx) -> Vec<(BlockAction, Rect, String)> {
+pub(crate) fn block_buttons(
+    b: &Block,
+    ui: &PaneUi,
+    right: f32,
+    y: f32,
+    c: &ListCtx,
+) -> Vec<(BlockAction, Rect, String)> {
     let m = c.small;
     let s = c.scale;
     let n = b.out.len();
@@ -668,7 +700,16 @@ fn status(b: &Block, t: &Tones) -> (String, Rgba) {
 
 /// Header text: status · duration · cwd · start time · lines · matches.
 #[allow(clippy::too_many_arguments)]
-fn draw_header(p: &mut Painter, b: &Block, ui: &PaneUi, x0: f32, y: f32, max_x: f32, t: &Tones, sticky: Option<Option<(usize, usize)>>) {
+fn draw_header(
+    p: &mut Painter,
+    b: &Block,
+    ui: &PaneUi,
+    x0: f32,
+    y: f32,
+    max_x: f32,
+    t: &Tones,
+    sticky: Option<Option<(usize, usize)>>,
+) {
     let (st, color) = status(b, t);
     let mut x = p.text(x0, y, &st, color, false, max_x);
     let mut parts: Vec<(String, Rgba)> = Vec::new();
@@ -714,7 +755,14 @@ fn draw_header(p: &mut Painter, b: &Block, ui: &PaneUi, x0: f32, y: f32, max_x: 
     }
 }
 
-fn draw_buttons(layer: &mut Layer, buttons: &[(BlockAction, Rect, String)], c: &ListCtx, pointer: (f32, f32), t: &Tones, bg: Rgba) {
+fn draw_buttons(
+    layer: &mut Layer,
+    buttons: &[(BlockAction, Rect, String)],
+    c: &ListCtx,
+    pointer: (f32, f32),
+    t: &Tones,
+    bg: Rgba,
+) {
     let Some(first) = buttons.first() else { return };
     let s = c.scale;
     let last = buttons.last().unwrap().1;
@@ -864,10 +912,26 @@ pub(crate) fn draw(
                 let hovered = crate::contains(r, pointer.0, pointer.1);
                 p.layer.quads.push(Quad::rounded(r, t.hover, 5.0 * sc));
                 let ty = y + ((ch - c.small.height) / 2.0).round();
-                let mut x = small_text(&mut p.layer, c.small, x0 + 8.0 * sc, ty, &format!("··· {hidden} lines folded"), if hovered { t.fg } else { t.dim }, max_x - x0);
+                let mut x = small_text(
+                    &mut p.layer,
+                    c.small,
+                    x0 + 8.0 * sc,
+                    ty,
+                    &format!("··· {hidden} lines folded"),
+                    if hovered { t.fg } else { t.dim },
+                    max_x - x0,
+                );
                 if *matches > 0 {
                     x = small_text(&mut p.layer, c.small, x, ty, " · ", t.dim, max_x - x);
-                    x = small_text(&mut p.layer, c.small, x, ty, &format!("{matches} matches inside"), t.warn, max_x - x);
+                    x = small_text(
+                        &mut p.layer,
+                        c.small,
+                        x,
+                        ty,
+                        &format!("{matches} matches inside"),
+                        t.warn,
+                        max_x - x,
+                    );
                 }
                 small_text(&mut p.layer, c.small, x, ty, " · show all (⌘.) · ⌥⌘F filter lines", t.dim, max_x - x);
             }
@@ -875,11 +939,27 @@ pub(crate) fn draw(
                 let r = Rect::new(x0, y + 2.0 * sc, list.w, ch - 4.0 * sc);
                 p.layer.quads.push(Quad::rounded(r, t.hover, 5.0 * sc));
                 let ty = y + ((ch - c.small.height) / 2.0).round();
-                small_text(&mut p.layer, c.small, x0 + 8.0 * sc, ty, &format!("folded · {n} lines · click to show"), t.dim, list.w);
+                small_text(
+                    &mut p.layer,
+                    c.small,
+                    x0 + 8.0 * sc,
+                    ty,
+                    &format!("folded · {n} lines · click to show"),
+                    t.dim,
+                    list.w,
+                );
             }
             Kind::Gap(n) => {
                 let ty = y + ((ch - c.small.height) / 2.0).round();
-                small_text(&mut p.layer, c.small, x0 + NUM_CELLS as f32 * cw, ty, &format!("··· {n} lines"), t.dim, list.w);
+                small_text(
+                    &mut p.layer,
+                    c.small,
+                    x0 + NUM_CELLS as f32 * cw,
+                    ty,
+                    &format!("··· {n} lines"),
+                    t.dim,
+                    list.w,
+                );
             }
             Kind::NoLines => {
                 let ty = y + ((ch - c.small.height) / 2.0).round();
@@ -889,12 +969,29 @@ pub(crate) fn draw(
             Kind::Result(n) => {
                 if let Some(r) = ui.results.get(&b.id) {
                     let ty = y + ((ch - c.small.height) / 2.0).round();
-                    p.layer.quads.push(Quad::rounded(Rect::new(x0, y + 2.0 * sc, list.w, n * ch - 4.0 * sc), t.k.editor_bg, 5.0 * sc));
-                    let x = small_text(&mut p.layer, c.small, x0 + 8.0 * sc, ty, &format!("⬡ {} · {}", r.plugin, r.label), t.accent, list.w);
+                    p.layer.quads.push(Quad::rounded(
+                        Rect::new(x0, y + 2.0 * sc, list.w, n * ch - 4.0 * sc),
+                        t.k.editor_bg,
+                        5.0 * sc,
+                    ));
+                    let x = small_text(
+                        &mut p.layer,
+                        c.small,
+                        x0 + 8.0 * sc,
+                        ty,
+                        &format!("⬡ {} · {}", r.plugin, r.label),
+                        t.accent,
+                        list.w,
+                    );
                     let _ = x;
                     let cx = max_x - (3.0 * c.small.width).round() + c.small.width;
                     small_text(&mut p.layer, c.small, cx, ty, "✕", t.dim, c.small.width * 2.0);
-                    let area = Rect::new(x0 + NUM_CELLS as f32 * cw, y + ch, (list.w - NUM_CELLS as f32 * cw).max(0.0), (n - 1.0) * ch);
+                    let area = Rect::new(
+                        x0 + NUM_CELLS as f32 * cw,
+                        y + ch,
+                        (list.w - NUM_CELLS as f32 * cw).max(0.0),
+                        (n - 1.0) * ch,
+                    );
                     result_views.push((area, r.view.clone()));
                 }
             }
@@ -920,7 +1017,15 @@ pub(crate) fn draw(
     }
     let mut layers = vec![p.layer];
     for (area, view) in &result_views {
-        let ctx = crate::viewdraw::ViewCtx { t, cell, small: c.small, scale: sc, pointer: (-1.0, -1.0), find: None, find_cur: 0 };
+        let ctx = crate::viewdraw::ViewCtx {
+            t,
+            cell,
+            small: c.small,
+            scale: sc,
+            pointer: (-1.0, -1.0),
+            find: None,
+            find_cur: 0,
+        };
         let out = crate::viewdraw::draw(view, *area, 0.0, &ctx);
         layers.push(out.layers.into_iter().next().unwrap_or_default());
     }

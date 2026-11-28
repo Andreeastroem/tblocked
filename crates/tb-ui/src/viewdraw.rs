@@ -133,7 +133,12 @@ impl Drawer<'_> {
                 let sw = self.sw();
                 let color = if current { self.c.t.warn.with_alpha(0.6) } else { self.c.t.warn.with_alpha(0.3) };
                 for (a, b) in spans {
-                    let r = Rect::new(x + a as f32 * sw, y + 1.0 * self.c.scale, ((b - a) as f32 * sw).max(2.0), self.lh - 2.0 * self.c.scale);
+                    let r = Rect::new(
+                        x + a as f32 * sw,
+                        y + 1.0 * self.c.scale,
+                        ((b - a) as f32 * sw).max(2.0),
+                        self.lh - 2.0 * self.c.scale,
+                    );
                     self.layer.quads.push(Quad::rounded(r, color, 2.0 * self.c.scale));
                 }
             }
@@ -141,7 +146,15 @@ impl Drawer<'_> {
         if y + self.lh < self.area.y || y > self.area.y + self.area.h {
             return x + cols(s) * self.sw();
         }
-        small_text(&mut self.layer, self.c.small, x, y + ((self.lh - self.c.small.height) / 2.0).round(), s, color, max_w)
+        small_text(
+            &mut self.layer,
+            self.c.small,
+            x,
+            y + ((self.lh - self.c.small.height) / 2.0).round(),
+            s,
+            color,
+            max_w,
+        )
     }
 
     fn quad(&mut self, r: Rect, color: Rgba, radius: f32) {
@@ -153,7 +166,9 @@ impl Drawer<'_> {
         Some(match n {
             ViewNode::Text { value, size: Some(tb_plugin::view::Size::Large), .. } => cols(value) * self.c.cell.width,
             ViewNode::Text { value, .. } => cols(value) * sw,
-            ViewNode::Stat { label, value, unit, .. } => (cols(label) + 1.0 + cols(value) + cols(unit.as_deref().unwrap_or(""))) * sw + 12.0 * self.c.scale,
+            ViewNode::Stat { label, value, unit, .. } => {
+                (cols(label) + 1.0 + cols(value) + cols(unit.as_deref().unwrap_or(""))) * sw + 12.0 * self.c.scale
+            }
             ViewNode::Badge { text, .. } => (cols(text) + 2.0) * sw,
             ViewNode::Button { label, .. } => (cols(label) + 4.0) * sw,
             _ => return None,
@@ -196,7 +211,14 @@ impl Drawer<'_> {
                     Some(tb_plugin::view::Size::Large) => {
                         let ch = (self.c.cell.height * 1.25).round();
                         if y + ch >= self.area.y && y <= self.area.y + self.area.h {
-                            big_text(&mut self.layer, self.c.cell, x, y + ((ch - self.c.cell.height) / 2.0).round(), value, color);
+                            big_text(
+                                &mut self.layer,
+                                self.c.cell,
+                                x,
+                                y + ((ch - self.c.cell.height) / 2.0).round(),
+                                value,
+                                color,
+                            );
                         }
                         ch
                     }
@@ -262,7 +284,11 @@ impl Drawer<'_> {
         let track = Rect::new(x + lw, y + ((lh - th) / 2.0).round(), tw, th);
         self.quad(track, t.faint, th / 2.0);
         if pct > 0.0 {
-            self.quad(Rect::new(track.x, track.y, (track.w * pct as f32).max(th), th), tone_color(t, tone.or(Some(Tone::Accent))), th / 2.0);
+            self.quad(
+                Rect::new(track.x, track.y, (track.w * pct as f32).max(th), th),
+                tone_color(t, tone.or(Some(Tone::Accent))),
+                th / 2.0,
+            );
         }
         self.text(x + lw + tw + sw, y, &right, t.dim, rw);
         let row = Rect::new(x, y, w, lh);
@@ -274,7 +300,17 @@ impl Drawer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sparkline(&mut self, series: &[Series], unit: Option<&str>, step: Option<f64>, xl: Option<&[String]>, max: Option<f64>, x: f32, y: f32, w: f32) -> f32 {
+    fn sparkline(
+        &mut self,
+        series: &[Series],
+        unit: Option<&str>,
+        step: Option<f64>,
+        xl: Option<&[String]>,
+        max: Option<f64>,
+        x: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
         let (s, t) = (self.c.scale, self.c.t);
         let h = (self.lh * 4.0).round();
         let r = Rect::new(x, y, w, h);
@@ -283,7 +319,8 @@ impl Drawer<'_> {
         if n == 0 {
             return h;
         }
-        let top = max.unwrap_or_else(|| series.iter().flat_map(|s| s.values.iter().copied()).fold(0.0, f64::max)).max(1e-9);
+        let top =
+            max.unwrap_or_else(|| series.iter().flat_map(|s| s.values.iter().copied()).fold(0.0, f64::max)).max(1e-9);
         // A sample is always the same width (as if the ring were full): a young series fills
         // from the right and the left stays empty, instead of a few fat bars.
         let slot = (w / n.max(SPARK_SLOTS) as f32).max(1.0);
@@ -298,7 +335,11 @@ impl Drawer<'_> {
                 let bh = height_of(*v);
                 if bh > 0.0 {
                     let bx = x0 + (off + i) as f32 * slot;
-                    self.quad(Rect::new(bx, y + h - s - bh, slot.max(1.0) - if slot > 3.0 { 1.0 } else { 0.0 }, bh), color.with_alpha(if series.len() > 1 { 0.55 } else { 0.7 }), 0.0);
+                    self.quad(
+                        Rect::new(bx, y + h - s - bh, slot.max(1.0) - if slot > 3.0 { 1.0 } else { 0.0 }, bh),
+                        color.with_alpha(if series.len() > 1 { 0.55 } else { 0.7 }),
+                        0.0,
+                    );
                 }
             }
         }
@@ -309,7 +350,10 @@ impl Drawer<'_> {
             // dashed crosshair
             let mut dy = y;
             while dy < y + h {
-                self.tip.quads.push(Quad::new(Rect::new(cx - 0.5 * s, dy, self.line, (3.0 * s).min(y + h - dy)), t.fg.with_alpha(0.7)));
+                self.tip.quads.push(Quad::new(
+                    Rect::new(cx - 0.5 * s, dy, self.line, (3.0 * s).min(y + h - dy)),
+                    t.fg.with_alpha(0.7),
+                ));
                 dy += 6.0 * s;
             }
             let mut lines = vec![(
@@ -324,7 +368,11 @@ impl Drawer<'_> {
                 let Some(v) = idx.checked_sub(off).and_then(|i| sr.values.get(i)) else { continue };
                 let color = tone_color(t, sr.tone.or(Some(Tone::Accent)));
                 let d = 5.0 * s;
-                self.tip.quads.push(Quad::rounded(Rect::new(cx - d / 2.0, y + h - s - height_of(*v) - d / 2.0, d, d), color, d / 2.0));
+                self.tip.quads.push(Quad::rounded(
+                    Rect::new(cx - d / 2.0, y + h - s - height_of(*v) - d / 2.0, d, d),
+                    color,
+                    d / 2.0,
+                ));
                 lines.push((format!("{}: {}", sr.name, fmt_value(*v, unit)), color));
             }
             self.tooltip(&lines, p);
@@ -332,7 +380,15 @@ impl Drawer<'_> {
         h
     }
 
-    fn table(&mut self, columns: &[String], rows: &[Vec<Cell>], actions: Option<&[tb_plugin::view::Action]>, x: f32, y: f32, w: f32) -> f32 {
+    fn table(
+        &mut self,
+        columns: &[String],
+        rows: &[Vec<Cell>],
+        actions: Option<&[tb_plugin::view::Action]>,
+        x: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
         let (s, lh, t) = (self.c.scale, self.lh, self.c.t);
         let sw = self.sw();
         let text_of = |c: &Cell| match c {
@@ -491,23 +547,55 @@ mod tests {
         let theme = tb_config::preset("glass night").unwrap();
         let k = tb_config::Tokens::derive(&theme);
         Tones {
-            fg: k.fg, dim: k.fg_dim, faint: k.ink.with_alpha(0.08), ghost: k.ghost, chrome: k.chrome, accent: k.accent, on_accent: k.on_accent,
-            ok: k.ok, err: k.err, warn: k.warn, bg: k.fg, cursor: k.fg, surface: k.surface, ink: k.ink, hover: k.hover, line: k.line, k,
+            fg: k.fg,
+            dim: k.fg_dim,
+            faint: k.ink.with_alpha(0.08),
+            ghost: k.ghost,
+            chrome: k.chrome,
+            accent: k.accent,
+            on_accent: k.on_accent,
+            ok: k.ok,
+            err: k.err,
+            warn: k.warn,
+            bg: k.fg,
+            cursor: k.fg,
+            surface: k.surface,
+            ink: k.ink,
+            hover: k.hover,
+            line: k.line,
+            k,
         }
     }
 
     fn ctx<'a>(t: &'a Tones, pointer: (f32, f32)) -> ViewCtx<'a> {
-        ViewCtx { t, cell: CellMetrics { width: 16.0, height: 32.0 }, small: CellMetrics { width: 14.0, height: 28.0 }, scale: 2.0, pointer, find: None, find_cur: 0 }
+        ViewCtx {
+            t,
+            cell: CellMetrics { width: 16.0, height: 32.0 },
+            small: CellMetrics { width: 14.0, height: 28.0 },
+            scale: 2.0,
+            pointer,
+            find: None,
+            find_cur: 0,
+        }
     }
 
     fn spark() -> ViewNode {
-        ViewNode::Sparkline { series: vec![Series { name: "cpu".into(), values: (0..60).map(|i| i as f64).collect(), tone: None }], unit: Some("%".into()), step: Some(1.0), x: None, max: Some(100.0) }
+        ViewNode::Sparkline {
+            series: vec![Series { name: "cpu".into(), values: (0..60).map(|i| i as f64).collect(), tone: None }],
+            unit: Some("%".into()),
+            step: Some(1.0),
+            x: None,
+            max: Some(100.0),
+        }
     }
 
     #[test]
     fn height_adds_up_and_hits_are_collected() {
         let t = tones();
-        let v = ViewNode::Col { gap: None, children: vec![spark(), ViewNode::Button { id: "go".into(), label: "Go".into() }] };
+        let v = ViewNode::Col {
+            gap: None,
+            children: vec![spark(), ViewNode::Button { id: "go".into(), label: "Go".into() }],
+        };
         let out = draw(&v, Rect::new(0.0, 0.0, 600.0, 400.0), 0.0, &ctx(&t, (-1.0, -1.0)));
         assert!(out.height > 4.0 * 36.0);
         assert_eq!(out.hits.len(), 1);
@@ -538,7 +626,13 @@ mod tests {
     #[test]
     fn row_gives_fixed_children_their_width_and_clips_inside_area() {
         let t = tones();
-        let v = ViewNode::Row { gap: None, children: vec![ViewNode::Badge { text: "ok".into(), tone: None }, ViewNode::Bar { value: 5.0, max: 10.0, label: None, tone: None }] };
+        let v = ViewNode::Row {
+            gap: None,
+            children: vec![
+                ViewNode::Badge { text: "ok".into(), tone: None },
+                ViewNode::Bar { value: 5.0, max: 10.0, label: None, tone: None },
+            ],
+        };
         let area = Rect::new(10.0, 10.0, 300.0, 100.0);
         let out = draw(&v, area, 0.0, &ctx(&t, (-1.0, -1.0)));
         assert!(out.layers[0].quads.iter().all(|q| q.rect.x + q.rect.w <= area.x + area.w + 0.5));

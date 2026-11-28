@@ -29,7 +29,8 @@ pub(crate) fn layout(st: &AllSearch, workspace: Rect, w: &Window) -> AllLayout {
     let max_rows = (((workspace.h * 0.72) - 3.0 * row_h) / row_h).floor().max(3.0) as usize;
     let shown = items.len().min(max_rows).max(1);
     let ph = pad * 2.0 + row_h + 8.0 * s + shown as f32 * row_h + row_h;
-    let panel = Rect::new(workspace.x + ((workspace.w - pw) / 2.0).round(), workspace.y + (36.0 * s).round(), pw, ph.round());
+    let panel =
+        Rect::new(workspace.x + ((workspace.w - pw) / 2.0).round(), workspace.y + (36.0 * s).round(), pw, ph.round());
     let bw = (width("Aa") as f32 * m.width + 14.0 * s).round();
     let regex = Rect::new(panel.x + panel.w - pad - bw, panel.y + pad, bw, row_h);
     let case = Rect::new(regex.x - bw - 4.0 * s, regex.y, bw, row_h);
@@ -76,7 +77,17 @@ pub(crate) fn draw(app: &App, st: &AllSearch, l: &AllLayout, t: &Tones, m: CellM
     panel.border_width = (1.0 * s).round().max(1.0);
     back.panels.push(panel);
     let mut fg = Layer { clip: Some(l.panel), ..Default::default() };
-    draw_field(&mut fg, l.field, &st.field, "search every terminal pane: blocks, commands, titles, directories", true, st.error.is_some(), m, s, t);
+    draw_field(
+        &mut fg,
+        l.field,
+        &st.field,
+        "search every terminal pane: blocks, commands, titles, directories",
+        true,
+        st.error.is_some(),
+        m,
+        s,
+        t,
+    );
     draw_control(&mut fg, l.case, "Aa", st.case, app.pointer, m, s, t);
     draw_control(&mut fg, l.regex, ".*", st.regex, app.pointer, m, s, t);
     let count = if let Some(e) = &st.error {
@@ -89,7 +100,15 @@ pub(crate) fn draw(app: &App, st: &AllSearch, l: &AllLayout, t: &Tones, m: CellM
         let n = st.groups.len();
         format!("{} matches in {n} pane{}", st.total(), if n == 1 { "" } else { "s" })
     };
-    small_text(&mut fg, m, l.count.0, l.count.1, &count, if st.error.is_some() { t.err } else { t.dim }, 22.0 * m.width);
+    small_text(
+        &mut fg,
+        m,
+        l.count.0,
+        l.count.1,
+        &count,
+        if st.error.is_some() { t.err } else { t.dim },
+        22.0 * m.width,
+    );
     let items = st.items();
     let focused = app.focused_id();
     let q = tb_term::search::Query { text: st.field.text().to_string(), case: st.case, regex: st.regex };
@@ -114,7 +133,8 @@ pub(crate) fn draw(app: &App, st: &AllSearch, l: &AllLayout, t: &Tones, m: CellM
                     "title/cwd match".into()
                 };
                 let cw = width(&cnt) as f32 * m.width;
-                let mut x = small_text(&mut fg, m, r.x + 8.0 * s, ty, &place(app, group.pane), t.accent, 12.0 * m.width);
+                let mut x =
+                    small_text(&mut fg, m, r.x + 8.0 * s, ty, &place(app, group.pane), t.accent, 12.0 * m.width);
                 x = small_text(&mut fg, m, x + m.width, ty, &title, t.fg, right - cw - x);
                 x = small_text(&mut fg, m, x + m.width, ty, &cwd, t.dim, right - cw - x - m.width);
                 if group.pane == focused {
@@ -132,7 +152,11 @@ pub(crate) fn draw(app: &App, st: &AllSearch, l: &AllLayout, t: &Tones, m: CellM
                     mt.find_cells(text, |a, b| {
                         let (x0, x1) = (x + a as f32 * m.width, (x + b as f32 * m.width).min(right));
                         if x1 > x0 {
-                            fg.quads.push(Quad::rounded(Rect::new(x0, ty, x1 - x0, m.height), t.warn.with_alpha(0.32), 2.0 * s));
+                            fg.quads.push(Quad::rounded(
+                                Rect::new(x0, ty, x1 - x0, m.height),
+                                t.warn.with_alpha(0.32),
+                                2.0 * s,
+                            ));
                         }
                     });
                 }
@@ -141,8 +165,16 @@ pub(crate) fn draw(app: &App, st: &AllSearch, l: &AllLayout, t: &Tones, m: CellM
         }
     }
     let bottom = l.rows.last().map_or(l.field.y + l.field.h + 8.0 * s, |(_, r)| r.y + r.h);
-    let hint = if l.more_below { "↑↓ more results · ↩ go to pane · Esc close" } else { "↑↓ choose · ↩ go to pane · Esc close" };
-    let hint = if st.done && st.groups.is_empty() && !st.field.text().is_empty() { "no matches in any terminal pane" } else { hint };
+    let hint = if l.more_below {
+        "↑↓ more results · ↩ go to pane · Esc close"
+    } else {
+        "↑↓ choose · ↩ go to pane · Esc close"
+    };
+    let hint = if st.done && st.groups.is_empty() && !st.field.text().is_empty() {
+        "no matches in any terminal pane"
+    } else {
+        hint
+    };
     small_text(&mut fg, m, l.panel.x + 14.0 * s, bottom + 6.0 * s, hint, t.dim, l.panel.w);
     vec![back, fg]
 }

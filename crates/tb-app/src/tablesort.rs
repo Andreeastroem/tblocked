@@ -79,7 +79,9 @@ pub fn arrange(
     }
     // Rows are identified by their name and, when there is one, their pid column.
     let pid = columns.iter().position(|c| c == "pid");
-    let key = |r: &Vec<Cell>| format!("{}|{}", r.first().map(text).unwrap_or(""), pid.and_then(|p| r.get(p)).map(text).unwrap_or(""));
+    let key = |r: &Vec<Cell>| {
+        format!("{}|{}", r.first().map(text).unwrap_or(""), pid.and_then(|p| r.get(p)).map(text).unwrap_or(""))
+    };
     let stale = ranked_at.is_none_or(|t| now.duration_since(t) >= RERANK);
     if stale {
         let mut idx: Vec<usize> = (0..rows.len()).collect();

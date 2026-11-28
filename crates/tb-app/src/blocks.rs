@@ -74,7 +74,10 @@ fn quote(s: &str) -> String {
 }
 
 fn alt_letter(key: &Key, mods: &Mods, letter: &str, composed: &str) -> bool {
-    mods.alt() && !mods.cmd && !mods.ctrl && matches!(key, Key::Char(c) if c.eq_ignore_ascii_case(letter) || c == composed)
+    mods.alt()
+        && !mods.cmd
+        && !mods.ctrl
+        && matches!(key, Key::Char(c) if c.eq_ignore_ascii_case(letter) || c == composed)
 }
 
 impl App {
@@ -431,11 +434,7 @@ impl App {
         }
         .or_else(|| p.cwd.clone())
         .unwrap_or_else(|| self.home.clone());
-        let full = if let Some(rest) = path.strip_prefix("~/") {
-            self.home.join(rest)
-        } else {
-            base.join(path)
-        };
+        let full = if let Some(rest) = path.strip_prefix("~/") { self.home.join(rest) } else { base.join(path) };
         if !full.is_file() {
             self.toast(format!("no such file: {}", crate::short_path(&full)), true);
             return true;
@@ -646,7 +645,8 @@ impl App {
             }
             Key::Down | Key::Up if !mods.cmd => {
                 if n > 0 {
-                    st.selected = if *key == Key::Down { (st.selected + 1).min(n - 1) } else { st.selected.saturating_sub(1) };
+                    st.selected =
+                        if *key == Key::Down { (st.selected + 1).min(n - 1) } else { st.selected.saturating_sub(1) };
                 }
                 return Some(true);
             }
@@ -709,9 +709,10 @@ impl App {
                 if *key == Key::Enter && !mods.cmd {
                     return Some(self.goto_match(id, if mods.shift { -1 } else { 1 }));
                 }
-                let toggle = [("c", "ç", SearchPart::Case), ("r", "®", SearchPart::Regex), ("l", "¬", SearchPart::Only)]
-                    .into_iter()
-                    .find(|(l, c, _)| alt_letter(key, mods, l, c));
+                let toggle =
+                    [("c", "ç", SearchPart::Case), ("r", "®", SearchPart::Regex), ("l", "¬", SearchPart::Only)]
+                        .into_iter()
+                        .find(|(l, c, _)| alt_letter(key, mods, l, c));
                 if let Some((_, _, part)) = toggle {
                     return Some(self.search_part(id, part));
                 }
