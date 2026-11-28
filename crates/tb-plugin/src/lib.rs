@@ -1,5 +1,5 @@
 //! Plugin protocol v1, manifest, host and checker (ARCHITECTURE §11, FEATURES §8).
-//! Pure: no window and no GPU, so the CLI (`tblocked plugin …`) and the app share
+//! Pure: no window and no GPU, so the CLI (`tb plugin …`) and the app share
 //! exactly one definition of every message.
 
 pub mod check;

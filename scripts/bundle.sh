@@ -7,7 +7,7 @@
 #   scripts/bundle.sh --open   ...and launch it (quits a running copy first)
 #   scripts/bundle.sh --fast   skip the cargo build (just remake the bundle)
 #
-# The bundle's executable is a SYMLINK to target/release/tblocked, so after any
+# The bundle's executable is a SYMLINK to target/release/tb, so after any
 # `cargo build --release` (or `cargo run --release`) the app is already up to date: there
 # is no copy that can go stale. Config and session live in the usual places
 # (~/.config/tblocked, ~/Library/Application Support/tblocked), the same as `cargo run`.
@@ -25,13 +25,14 @@ for a in "$@"; do
 done
 
 [ "$build" = 1 ] && cargo build --release -q
-BIN="$PWD/target/release/tblocked"
+BIN="$PWD/target/release/tb"
 APP="$PWD/target/tblocked.app"
 [ -x "$BIN" ] || { echo "no $BIN: build first" >&2; exit 1; }
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-ln -s "$BIN" "$APP/Contents/MacOS/tblocked"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp assets/logo/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+ln -s "$BIN" "$APP/Contents/MacOS/tb"
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,7 +40,8 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.kjof.tblocked</string>
 <key>CFBundleName</key><string>tblocked</string>
 <key>CFBundleDisplayName</key><string>tblocked</string>
-<key>CFBundleExecutable</key><string>tblocked</string>
+<key>CFBundleExecutable</key><string>tb</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD 2>/dev/null || echo dev)</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -48,6 +50,6 @@ PLIST
 echo "bundle: $APP -> $BIN ($(stat -f %Sm -t '%H:%M:%S' "$BIN"))"
 
 if [ "$open_app" = 1 ]; then
-  pkill -x tblocked 2>/dev/null && sleep 1 || true
+  pkill -f "tblocked.app/Contents/MacOS/tb" 2>/dev/null && sleep 1 || true
   open "$APP"
 fi

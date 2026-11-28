@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 . "$HOME/.cargo/env" 2>/dev/null || true
 
 cargo build --release -q
-BIN=target/release/tblocked
+BIN=target/release/tb
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/tb-measure.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 ROWS=()

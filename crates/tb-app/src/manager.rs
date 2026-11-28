@@ -184,8 +184,8 @@ impl App {
             None => col(vec![
                 text("no plugins installed", Some(Tone::Dim)),
                 text(format!("they live in {}", tb_plugin::plugins_dir().display()), Some(Tone::Dim)),
-                text("an agent can scaffold one with `tblocked plugin new <name> --lang python`,", None),
-                text("then verify it with `tblocked plugin check <name>`.", None),
+                text("an agent can scaffold one with `tb plugin new <name> --lang python`,", None),
+                text("then verify it with `tb plugin check <name>`.", None),
             ]),
         };
         let now = Instant::now();

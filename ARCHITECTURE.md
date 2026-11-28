@@ -91,7 +91,7 @@ tblocked/
     tb-render/    the only wgpu crate: Scene → GPU. Glyph atlas, cell pipeline,
                   SDF quads, gradient, blur, magnify compositor, damage replay.
   src/main.rs     binary: winit window + event loop glue (winit events → InputEvent,
-                  Scene → tb-render), or `tblocked plugin …` CLI (no window).
+                  Scene → tb-render), or `tb plugin …` CLI (no window).
 ```
 Notes:
 - **The plugin protocol types sit in `tb-plugin` and do not depend on UI code**, so the CLI (`plugin check`, `plugin schema`) and the host share exactly one definition. `schema.json` is generated from these types with `schemars`, so the docs can never drift from the code.
@@ -442,7 +442,7 @@ Our UI surface is large but **bounded and known**: headers, rail, palette list, 
 - The docs say: **"not a sandbox"**.
 
 ### 11.5 CLI
-- `tblocked plugin …` runs the same `tb-plugin` host code **headless**, with no window and no wgpu.
+- `tb plugin …` runs the same `tb-plugin` host code **headless**, with no window and no wgpu.
 - `check` drives a real handshake, validates every `render` against the schema, and outputs `--json` for agents.
 
 ---
@@ -645,12 +645,12 @@ No open architecture questions. New questions that come up during the build get 
 
 
 ### Phase 4 build notes (in progress, branch `phase-4`)
-**Slice 1, `tb-plugin` + `tblocked plugin …` (done, headless, no UI yet):**
+**Slice 1, `tb-plugin` + `tb plugin …` (done, headless, no UI yet):**
 - `view.rs` (ViewNode, tones, text extraction for ⌘F, `validate`), `protocol.rs` (HostMsg / PluginMsg, `parse_line`), `manifest.rs` (`plugin.toml`, palette / chip / decoration / block-action sections, validation, scan), `host.rs` (process group spawn, NDJSON framing ≤ 1 MB, permission enforcement for `run` / `open_url` / `context`, SIGSTOP/SIGCONT pause, SIGTERM→SIGKILL stop, 256 KB stderr and 512 KB protocol rings, backoff + restart policy), `check.rs`, `scaffold.rs`, `cli.rs`.
 - Errors carry exact JSON paths. serde loses the path inside internally tagged enums, so `view::culprit` finds the bad field by elimination; this is tested (`$.view.children[1].children[0].max`).
 - 🟡 Plugin pipes use three parked threads per running plugin (stdout reader that also reaps, stderr reader, stdin writer), **not** tb-io's kqueue loop as §3 planned. Zero cost while idle and far simpler; revisit only if many plugins run at once.
 - `check` audits children via `ps` and sockets via `lsof` (no libproc bindings needed). Forks of the plugin's own interpreter are not counted as new programs. Warns above 60 MB RSS or 10 renders/s. Observed idle RSS: bash 2–5 MB, python 15 MB, **node 80 MB**; the scaffold docs say to prefer bash/python for small widgets. The ts scaffold uses `node main.ts` (needs Node ≥ 23.6, no bun).
-- `tblocked plugin logs <name>` runs the plugin headless for N seconds and prints the rings (the app's live log goes in the manager pane's Protocol tab).
+- `tb plugin logs <name>` runs the plugin headless for N seconds and prints the rings (the app's live log goes in the manager pane's Protocol tab).
 - Still to do in Phase 4: built-in widgets (`tb-widgets`), the view renderer in `tb-ui`, widget/plugin pane kinds in `tb-app` + the rail, the plugin manager pane, hot reload, the palette, layout templates + drawer, chips, block actions, decorations from manifests.
 
 **Slice 2, widgets, view renderer, widget and plugin panes, hot reload (done):**
@@ -695,6 +695,6 @@ Reading: the idle baseline is unchanged from Phase 0 (131–135 MB). Five visibl
 
 What was measured without a window:
 - Search over a full pane (16 MB, 207k lines): 12.1 ms lazy, 1.8 ms for a literal; unchanged from Phase 3.
-- A python widget plugin (`tblocked plugin check`, 4 s soak): peak 15 MB RSS, 1.2 renders/s.
+- A python widget plugin (`tb plugin check`, 4 s soak): peak 15 MB RSS, 1.2 renders/s.
 - Costs added in this phase that run only on events: chips (a short process at a prompt in a new directory, at most every 10 s per directory, active tab only), decoration counts (once per finished block, ≤ 50,000 lines), palette invocations and block actions (a process per use, stopped after ≤ 10 s). Nothing added runs on a timer while idle, apart from the manager pane's 1 s refresh while it is visible and the existing visible-widget sampling.
 

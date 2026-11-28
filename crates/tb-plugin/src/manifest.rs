@@ -189,7 +189,7 @@ impl Manifest {
             vec![Problem {
                 path: e.path().to_string(),
                 error: e.inner().to_string(),
-                hint: "see `tblocked plugin schema --manifest` for every key".into(),
+                hint: "see `tb plugin schema --manifest` for every key".into(),
             }]
         })?;
         let problems = m.validate();

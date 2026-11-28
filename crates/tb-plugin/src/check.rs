@@ -1,4 +1,4 @@
-//! `tblocked plugin check`: manifest, command, handshake, view schema, permissions, then a
+//! `tb plugin check`: manifest, command, handshake, view schema, permissions, then a
 //! soak test with audit of child processes and sockets (FEATURES §8.5, ARCHITECTURE §11.4).
 //! The audit is not a sandbox: it catches an agent forgetting to declare what it uses.
 

@@ -125,8 +125,8 @@ pub(crate) fn draw_chrome(
         let lines = [
             format!("{} installed", items.len()),
             "agents use".to_string(),
-            "tblocked plugin new".to_string(),
-            "tblocked plugin check".to_string(),
+            "tb plugin new".to_string(),
+            "tb plugin check".to_string(),
         ];
         for (i, text) in lines.iter().enumerate() {
             small_text(&mut l, m, f.x, f.y + i as f32 * m.height, text, t.dim.with_alpha(0.8), f.w);

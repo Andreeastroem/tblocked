@@ -25,7 +25,7 @@ What's in it:
   - plugin chips and decoration badges;
   - vim links: clicking `src/term.rs:42:9` opens a fake vim full-screen, Esc stays in vim, and `:q` quits. `top` is the other full-screen app.
 - Widgets with graph hover.
-- The plugin host (simulated) with six example plugins, the plugin manager, the json-table block action and the `tblocked plugin …` CLI.
+- The plugin host (simulated) with six example plugins, the plugin manager, the json-table block action and the `tb plugin …` CLI.
 - The command palette (ranked fuzzy matching, two-step entries, plugin entries), ⌘⇧F (terminal panes only), and ⌘F in every pane type.
 - Layout templates: open, delete with undo, save tab as layout, startup layout.
 - The §14 rules: Esc closes one layer per press, one overlay at a time, pane header with a ⋯ overflow at narrow widths.
@@ -103,7 +103,7 @@ tblocked/
     tb-ui/         chrome: pane headers, rail, palette, overlays, input editor, view-node renderer
     tb-widgets/    built-in widgets (sysinfo)
     tb-plugin/     protocol types (shared with the CLI), host, lifecycle, manifest, checker
-  src/main.rs      app binary + `tblocked plugin …` CLI
+  src/main.rs      app binary + `tb plugin …` CLI
 ```
 
 ## Suggested phasing (confirm with the user, FEATURES §13.2)

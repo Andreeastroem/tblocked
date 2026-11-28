@@ -1,7 +1,7 @@
 Yes, it's easy to publish releases on GitHub. I'm answering from general knowledge, not from the repo, so check the details below against your setup.
 
 **Quickest route (about 10 minutes, no CI)**
-1. Build a real app bundle. `scripts/bundle.sh` makes a symlink to `target/release/tblocked`, which only works on your machine. For distribution it needs a variant that copies the binary into `tblocked.app/Contents/MacOS/`. I'd add a `--dist` flag for that. You'd also want an `.icns` icon, since there isn't one yet.
+1. Build a real app bundle. `scripts/bundle.sh` makes a symlink to `target/release/tb`, which only works on your machine. For distribution it needs a variant that copies the binary into `tblocked.app/Contents/MacOS/`. I'd add a `--dist` flag for that. You'd also want an `.icns` icon, since there isn't one yet.
 2. Zip it with `ditto -c -k --keepParent tblocked.app tblocked-0.1.0-arm64.zip`.
 3. Tag and publish: `git tag v0.1.0 && git push --tags && gh release create v0.1.0 tblocked-0.1.0-arm64.zip --notes "…"`.
 

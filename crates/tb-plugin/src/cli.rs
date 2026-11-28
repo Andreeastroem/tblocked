@@ -1,4 +1,4 @@
-//! `tblocked plugin …`, headless: no window, no wgpu.
+//! `tb plugin …`, headless: no window, no wgpu.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -6,11 +6,11 @@ use std::time::Duration;
 use crate::{check, host, manifest, plugins_dir, scaffold};
 
 const USAGE: &str = "usage:
-  tblocked plugin new <name> [--lang python|ts|bash]   scaffold ~/.config/tblocked/plugins/<name>
-  tblocked plugin check <name|path> [--json] [--soak <secs>]   manifest, handshake, schema, permissions, soak (default 15 s)
-  tblocked plugin list [--json]                        installed plugins and manifest problems
-  tblocked plugin schema [--manifest]                  JSON schema of the protocol, views and manifest
-  tblocked plugin logs <name> [--seconds <n>]          run it headless for n seconds (default 5), print protocol and stderr";
+  tb plugin new <name> [--lang python|ts|bash]   scaffold ~/.config/tblocked/plugins/<name>
+  tb plugin check <name|path> [--json] [--soak <secs>]   manifest, handshake, schema, permissions, soak (default 15 s)
+  tb plugin list [--json]                        installed plugins and manifest problems
+  tb plugin schema [--manifest]                  JSON schema of the protocol, views and manifest
+  tb plugin logs <name> [--seconds <n>]          run it headless for n seconds (default 5), print protocol and stderr";
 
 /// `args` are the words after `plugin`. Returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> i32 {
             };
             match scaffold::create(&plugins_dir(), name, lang) {
                 Ok(d) => {
-                    println!("created {}\nnext: tblocked plugin check {name}", d.display());
+                    println!("created {}\nnext: tb plugin check {name}", d.display());
                     0
                 }
                 Err(e) => fail(&e),
@@ -64,7 +64,7 @@ pub fn run(args: &[String]) -> i32 {
                 }).collect();
                 println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
             } else if found.is_empty() {
-                println!("no plugins in {} (try `tblocked plugin new <name>`)", plugins_dir().display());
+                println!("no plugins in {} (try `tb plugin new <name>`)", plugins_dir().display());
             }
             if !flag("--json") {
                 for (d, m) in &found {

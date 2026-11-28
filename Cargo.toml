@@ -46,6 +46,11 @@ edition.workspace = true
 license-file.workspace = true
 publish = false
 
+# The command is `tb` (FEATURES §13.8); the app, bundle and config directory stay "tblocked".
+[[bin]]
+name = "tb"
+path = "src/main.rs"
+
 [dependencies]
 tb-app.workspace = true
 tb-config.workspace = true

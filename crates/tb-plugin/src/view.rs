@@ -287,7 +287,7 @@ pub fn validate(value: &Value, path: &str, out: &mut Vec<Problem>) {
         out.push(Problem {
             path: at,
             error: msg,
-            hint: format!("see `tblocked plugin schema` for the \"{ty}\" node"),
+            hint: format!("see `tb plugin schema` for the \"{ty}\" node"),
         });
     }
 }

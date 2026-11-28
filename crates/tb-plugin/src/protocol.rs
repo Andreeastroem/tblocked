@@ -153,7 +153,7 @@ pub fn parse_line(line: &str) -> Result<PluginMsg, Vec<crate::view::Problem>> {
         vec![Problem {
             path,
             error: msg,
-            hint: "message types: hello, render, notify, run, open_url, log, choices (see `tblocked plugin schema`)".into(),
+            hint: "message types: hello, render, notify, run, open_url, log, choices (see `tb plugin schema`)".into(),
         }]
     })
 }
