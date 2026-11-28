@@ -156,6 +156,8 @@ pub struct Polled {
     pub exited: bool,
     /// The cwd changed (the session file records it).
     pub cwd_changed: bool,
+    /// The shell is at a (new) prompt.
+    pub prompt: bool,
     /// The integration told us where the history file is.
     pub hist_file: Option<PathBuf>,
 }
@@ -185,6 +187,8 @@ pub struct TerminalPane {
     pub title: Option<String>,
     /// The title was set by a layout (or the user): programs can't change it.
     pub pinned_title: bool,
+    /// Chips from plugins (label, text), set by the app from its cache.
+    pub chips: Vec<(String, String)>,
     pub exit_code: Option<i32>,
     /// A short message shown above the input (e.g. "incomplete command").
     pub notice: Option<(String, Instant)>,
@@ -292,6 +296,7 @@ impl TerminalPane {
             git_branch: git_branch(cwd),
             title: None,
             pinned_title: false,
+            chips: Vec::new(),
             exit_code: None,
             notice: None,
             scroll: 0.0,
@@ -755,6 +760,7 @@ impl TerminalPane {
             // Re-read at every prompt: a command may have switched branches.
             self.git_branch = self.cwd.as_deref().and_then(git_branch);
             self.flush_queue();
+            out.prompt = true;
         }
         if mode != self.mode {
             if mode == InputMode::Running || mode == InputMode::FullScreen {

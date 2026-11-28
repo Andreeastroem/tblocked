@@ -106,6 +106,9 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
     if plugin.manifest.command.is_empty() {
         r.add("command", Status::Pass, "none (static contributions only)", vec![]);
         r.add("soak", Status::Pass, "nothing to run", vec![]);
+        if !plugin.manifest.chip.is_empty() {
+            check_chips(&plugin, &mut r);
+        }
         return r.finish();
     }
 
@@ -284,7 +287,50 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
     if !plugin.manifest.palette.is_empty() {
         check_palette(&plugin, &init, &mut r);
     }
+    if !plugin.manifest.chip.is_empty() {
+        check_chips(&plugin, &mut r);
+    }
     r.finish()
+}
+
+/// Chips: each command is run once in the plugin's folder; it must print a line, finish
+/// within 2 s, and its program must be declared in `permissions.exec`.
+fn check_chips(plugin: &Plugin, r: &mut Report) {
+    let mut problems = vec![];
+    let mut notes = vec![];
+    let mut seen = vec![];
+    for (i, c) in plugin.manifest.chip.iter().enumerate() {
+        let Some(exe) = c.command.first() else { continue };
+        if !resolve(exe, &plugin.dir) {
+            problems.push(Problem { path: format!("chip[{i}].command[0]"), error: format!("\"{exe}\" not found on PATH or in the plugin directory"), hint: "install it, or ship a script in the plugin folder".into() });
+            continue;
+        }
+        let started = Instant::now();
+        match crate::chip::run_chip(&c.command, &plugin.dir, &plugin.dir) {
+            Some(line) => seen.push(format!("{}: {line}", c.label)),
+            None if started.elapsed() >= crate::chip::CHIP_TIMEOUT => problems.push(Problem {
+                path: format!("chip[{i}].command"),
+                error: "took longer than 2 s and was killed".into(),
+                hint: "a chip runs at every new prompt: keep it to a few milliseconds, or cache inside the command".into(),
+            }),
+            None => notes.push(format!("{}: exited non-zero or printed nothing in the plugin's folder (fine if it needs a repository or project)", c.label)),
+        }
+        let name = base(exe);
+        if !plugin.dir.join(exe).is_file() && !plugin.manifest.permissions.exec.iter().any(|e| base(e) == name) {
+            problems.push(Problem {
+                path: format!("permissions.exec ({name})"),
+                error: format!("chip \"{}\" runs `{name}` without declaring it", c.label),
+                hint: format!("add to plugin.toml:\n[permissions]\nexec = [\"{name}\"]"),
+            });
+        }
+    }
+    if !problems.is_empty() {
+        r.add("chips", Status::Fail, format!("{} chip problem(s)", problems.len()), problems);
+    } else if !notes.is_empty() {
+        r.add("chips", Status::Warn, notes.join("; "), vec![]);
+    } else {
+        r.add("chips", Status::Pass, seen.join("; "), vec![]);
+    }
 }
 
 /// Palette entries: each is invoked on a fresh process. A label ending in "…" must be

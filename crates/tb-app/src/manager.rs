@@ -283,6 +283,9 @@ impl App {
         c.push(stat("command", if m.command.is_empty() { "none (static contributions)".into() } else { m.command.join(" ") }));
         c.push(stat("restart", format!("{:?}", m.restart).to_lowercase()));
         c.push(stat("protocol", m.protocol.to_string()));
+        if !m.chip.is_empty() {
+            c.push(stat("chips", m.chip.iter().map(|c| format!("{} ({})", c.label, c.command.join(" "))).collect::<Vec<_>>().join(", ")));
+        }
         if !m.palette.is_empty() {
             c.push(stat("palette", m.palette.iter().map(|p| p.label.clone()).collect::<Vec<_>>().join(", ")));
         }

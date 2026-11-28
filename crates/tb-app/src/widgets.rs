@@ -254,6 +254,7 @@ impl App {
         let all: Vec<Plugin> = all.into_iter().filter(|p| !crate::manager::disabled_marker(&p.dir).exists()).collect();
         self.palette_plugins =
             all.iter().filter(|p| !p.manifest.palette.is_empty() && !p.manifest.command.is_empty()).cloned().collect();
+        self.rebuild_chip_sources(&all);
         self.plugin_widgets =
             all.into_iter().filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty()).collect();
     }

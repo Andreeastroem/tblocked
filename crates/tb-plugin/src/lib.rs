@@ -3,6 +3,7 @@
 //! exactly one definition of every message.
 
 pub mod check;
+pub mod chip;
 pub mod cli;
 pub mod host;
 pub mod manifest;

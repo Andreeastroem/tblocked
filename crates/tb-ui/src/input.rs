@@ -52,6 +52,9 @@ pub(crate) fn draw_input(
     if let Some(branch) = &pane.git_branch {
         x = chip(&mut p, x, &format!("⎇ {branch}"), t.accent);
     }
+    for (_, text) in &pane.chips {
+        x = chip(&mut p, x, text, t.k.accent2);
+    }
     if let Some((msg, _)) = &pane.notice {
         p.text(x, top, msg, t.warn, false, max_x);
     }

@@ -166,6 +166,12 @@ one JSON object per line, UTF-8. **stdout carries protocol messages only. Log to
 - `{"type":"open_url","url":"…"}`: needs `permissions.open_url = true`.
 - `{"type":"choices","items":[{"label":"…","value":"…"?,"hint":"…"?}]}`: the answer to a palette entry whose label ends in "…" (see below).
 
+## Context chips (`[[chip]]` in `plugin.toml`: `label`, `command`)
+tblocked itself runs `command` (an argv, no shell, no plugin process) in a terminal pane's directory when the pane shows a prompt in a
+new directory, and again at a prompt once the last answer is 10 s old. Its first output line (40 characters at most) becomes a chip above
+the input. Exit non-zero or print nothing and no chip shows; it is killed after 2 s. Declare the program in `permissions.exec`
+(a script shipped in the plugin folder needs no declaration). Example: `command = ["git", "describe", "--tags", "--always"]`.
+
 `kind = "command"` is a plugin without a pane (palette entries only; no `render` needed).
 
 ## Palette entries (`[[palette]]` in `plugin.toml`: `id`, `label`)

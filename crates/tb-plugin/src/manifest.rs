@@ -232,6 +232,14 @@ impl Manifest {
                 bad(&format!("decoration[{i}]"), "a decoration needs `action` or `count`".into(), r#"add action = "open" or count = "error""#);
             }
         }
+        for (i, c) in self.chip.iter().enumerate() {
+            if c.command.is_empty() {
+                bad(&format!("chip[{i}].command"), "no command".into(), r#"set command = ["git", "describe", "--tags"] (run in the pane's directory, no shell)"#);
+            }
+            if c.label.trim().is_empty() {
+                bad(&format!("chip[{i}].label"), "empty label".into(), "a short name, shown as the chip's tooltip and in the manager");
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         for (i, e) in self.palette.iter().enumerate() {
             if !ids.insert(&e.id) {

@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod blocks;
+pub mod chips;
 pub mod field;
 pub mod geom;
 pub mod input;
@@ -177,6 +178,11 @@ pub struct App {
     inv_seq: u64,
     collector: tb_widgets::Collector,
     kind_due: HashMap<tb_widgets::Kind, Instant>,
+    chip_sources: Vec<chips::ChipSource>,
+    chip_cache: HashMap<chips::ChipKey, (Option<String>, Instant)>,
+    chip_busy: std::collections::HashSet<chips::ChipKey>,
+    chip_tx: std::sync::mpsc::Sender<(chips::ChipKey, Option<String>)>,
+    chip_rx: Receiver<(chips::ChipKey, Option<String>)>,
     check_tx: std::sync::mpsc::Sender<(String, Vec<(tb_plugin::Tone, String)>)>,
     check_rx: Receiver<(String, Vec<(tb_plugin::Tone, String)>)>,
     git_tx: std::sync::mpsc::Sender<tb_widgets::GitInfo>,
@@ -306,6 +312,7 @@ impl App {
         let wake_for_worker = wake.clone();
         let (git_tx, git_rx) = std::sync::mpsc::channel();
         let (check_tx, check_rx) = std::sync::mpsc::channel();
+        let (chip_tx, chip_rx) = std::sync::mpsc::channel();
         let plugins_flag = Arc::new(AtomicBool::new(false));
         let plugin_watcher = {
             let (flag, wake) = (plugins_flag.clone(), wake.clone());
@@ -334,6 +341,11 @@ impl App {
             git_tx,
             check_tx,
             check_rx,
+            chip_sources: Vec::new(),
+            chip_cache: HashMap::new(),
+            chip_busy: Default::default(),
+            chip_tx,
+            chip_rx,
             git_rx,
             git_busy: false,
             last_terminal: 0,
@@ -1467,6 +1479,7 @@ impl App {
         let mut layout = false;
         let mut hist = None;
         let mut blocks_changed = false;
+        let mut chip_panes = Vec::new();
         for (id, p) in self.panes.iter_mut() {
             let out = p.poll();
             blocks_changed |= out.redraw;
@@ -1477,8 +1490,15 @@ impl App {
                 exited.push(*id);
             }
             layout |= out.cwd_changed;
+            if out.prompt || out.cwd_changed {
+                chip_panes.push(*id);
+            }
             hist = hist.or(out.hist_file);
         }
+        for id in chip_panes {
+            self.refresh_chips(id);
+        }
+        redraw |= self.drain_chips();
         if let Some(path) = hist
             && self.history_rx.is_none()
             && self.history.len() < 2

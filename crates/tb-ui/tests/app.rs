@@ -789,3 +789,22 @@ fn the_plus_menu_opens_and_deletes_layouts() {
     key(&mut a, Key::Escape, Mods::default());
     assert!(a.overlay.is_none());
 }
+
+#[test]
+fn plugin_chips_appear_above_the_input_from_a_short_command() {
+    let dir = tmp("chips");
+    let p = dir.join("rusty");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        "name = \"rusty\"\nversion = \"0.1.0\"\nkind = \"command\"\nprotocol = 1\n\n[permissions]\nexec = [\"printf\"]\n\n[[chip]]\nlabel = \"toolchain\"\ncommand = [\"printf\", \"rust 1.83\\n\"]\n\n[[chip]]\nlabel = \"silent\"\ncommand = [\"printf\", \"\"]\n",
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    let term = *a.panes.keys().next().unwrap();
+    wait(&mut a, "the chip", |a| a.panes[&term].chips.iter().any(|(l, t)| l == "toolchain" && t == "rust 1.83"));
+    // A chip with nothing to say is not shown.
+    assert_eq!(a.panes[&term].chips.len(), 1, "{:?}", a.panes[&term].chips);
+}
