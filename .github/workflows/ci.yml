@@ -1,0 +1,26 @@
+name: ci
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SHELL: /bin/zsh   # the app runs $SHELL; runners default to bash, which the zsh integration tests can't use
+
+jobs:
+  test:
+    runs-on: macos-latest   # Apple Silicon, arm64 only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Serial: the tb-ui app tests time out (15 s) when run in parallel on loaded machines.
+      - run: cargo test --workspace --locked -- --test-threads=1

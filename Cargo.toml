@@ -1,0 +1,75 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license-file = "LICENSE"
+
+[workspace.dependencies]
+tb-platform = { path = "crates/tb-platform" }
+tb-io = { path = "crates/tb-io" }
+tb-term = { path = "crates/tb-term" }
+tb-shell = { path = "crates/tb-shell" }
+tb-editor = { path = "crates/tb-editor" }
+tb-scene = { path = "crates/tb-scene" }
+tb-render = { path = "crates/tb-render" }
+tb-app = { path = "crates/tb-app" }
+tb-ui = { path = "crates/tb-ui" }
+tb-layout = { path = "crates/tb-layout" }
+tb-config = { path = "crates/tb-config" }
+tb-plugin = { path = "crates/tb-plugin" }
+tb-widgets = { path = "crates/tb-widgets" }
+alacritty_terminal = { version = "0.26", default-features = false }
+winit = "0.30.13"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+swash = "0.2.10"
+polling = "3.11"
+rustix = { version = "1.1", features = ["pty", "termios", "process", "fs", "stdio", "event"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+log = "0.4"
+memmap2 = "0.9"
+libc = "0.2"
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "display"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "perf", "unicode", "nfa", "dfa", "hybrid"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[package]
+name = "tblocked"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+# The command is `tb` (FEATURES §13.8); the app, bundle and config directory stay "tblocked".
+[[bin]]
+name = "tb"
+path = "src/main.rs"
+
+[dependencies]
+tb-app.workspace = true
+tb-config.workspace = true
+tb-plugin.workspace = true
+tb-layout.workspace = true
+tb-io.workspace = true
+tb-term.workspace = true
+tb-ui.workspace = true
+tb-render.workspace = true
+tb-scene.workspace = true
+tb-platform.workspace = true
+winit.workspace = true
+pollster.workspace = true
+log.workspace = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"

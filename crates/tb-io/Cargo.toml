@@ -1,0 +1,11 @@
+[package]
+name = "tb-io"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+polling.workspace = true
+rustix.workspace = true
+log.workspace = true

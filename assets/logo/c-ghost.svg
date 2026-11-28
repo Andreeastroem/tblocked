@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>tblocked logo: light, ghost outline where the block fell from</title>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#f4f1ea"/>
+  <g fill="#1d2140">
+    <rect x="241" y="241" width="170" height="170" rx="30"/>
+    <rect x="427" y="241" width="170" height="170" rx="30"/>
+    <rect x="427" y="427" width="170" height="170" rx="30"/>
+    <rect x="427" y="613" width="170" height="170" rx="30"/>
+  </g>
+  <rect x="613" y="241" width="170" height="170" rx="30" fill="none" stroke="#1d2140" stroke-width="8" stroke-dasharray="18 16" opacity="0.4"/>
+  <g stroke="#e8573c" stroke-width="10" stroke-linecap="round" opacity="0.5">
+    <path d="M668 392v-60"/><path d="M730 372v-96"/>
+  </g>
+  <rect x="613" y="241" width="170" height="170" rx="30" fill="#e8573c" transform="translate(22 110) rotate(14 698 326)"/>
+</svg>

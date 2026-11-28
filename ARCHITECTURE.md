@@ -67,6 +67,8 @@ tblocked/
   crates/
     tb-platform/  macOS seam: PTY open/spawn (rustix), vibrancy (objc2-app-kit), open URL,
                   process info (libproc), key-name mapping. Linux impl later.
+    tb-io/        the IO thread: one kqueue loop (polling) for PTYs and plugin pipes,
+                  queued writes. Sources are trait objects owned by their crates.
     tb-term/      OSC splitter, Term wrapper, block model, BlockStore (frozen lines),
                   wrap/height index, search engine, decoration matching.        [pure]
     tb-shell/     zsh integration scripts (include_str!), ZDOTDIR materialization,
@@ -89,7 +91,7 @@ tblocked/
     tb-render/    the only wgpu crate: Scene → GPU. Glyph atlas, cell pipeline,
                   SDF quads, gradient, blur, magnify compositor, damage replay.
   src/main.rs     binary: winit window + event loop glue (winit events → InputEvent,
-                  Scene → tb-render), or `tblocked plugin …` CLI (no window).
+                  Scene → tb-render), or `tb plugin …` CLI (no window).
 ```
 Notes:
 - **The plugin protocol types sit in `tb-plugin` and do not depend on UI code**, so the CLI (`plugin check`, `plugin schema`) and the host share exactly one definition. `schema.json` is generated from these types with `schemars`, so the docs can never drift from the code.
@@ -235,9 +237,9 @@ struct FrozenLines {             // logical (unwrapped) lines
   - `TBLOCKED_USER_ZDOTDIR=${ZDOTDIR:-$HOME}`
   - `TBLOCKED_PANE=<id>`
   - `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=tblocked`
-- Our `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` each source the user's matching file from `$TBLOCKED_USER_ZDOTDIR`.
-- Our `.zshrc` runs the user's `.zshrc` first and installs our hooks afterwards. `.zlogin` then **sets `ZDOTDIR` back** to the user's value, so nested `zsh` behaves normally.
-- Ghostty, kitty and WezTerm all use this same technique.
+- *(As built in Phase 1, simpler than first planned.)* Our only file is `.zshenv`. It **sets `ZDOTDIR` back** to the user's value first, so zsh then reads the user's own `.zprofile`, `.zshrc` and `.zlogin`, and nested `zsh` behaves normally. It sources the user's `.zshenv`, then, for interactive shells, our `tblocked.zsh`.
+- `tblocked.zsh` sends `OSC 6973;hello` at once and queues an init function on `precmd`. At the first prompt (after `.zshrc`) the init binds the submit key, writes the names file, reports `$HISTFILE` and appends our hooks last.
+- Ghostty uses this same technique.
 
 ### 6.2 Hooks
 - `precmd`, appended **last** so it runs after p10k or starship:
@@ -245,7 +247,9 @@ struct FrozenLines {             // logical (unwrapped) lines
   - set the prompt (below).
 - `preexec`: emit `OSC 133;C`.
 - `chpwd`: emit `OSC 7`. The host reads `.git/HEAD` itself (§6.5).
-- `zle-line-init`: emit `OSC 133;B`.
+- `OSC 133;B` is carried by `PS1` itself (our `PS1` is just that mark), so no `zle-line-init` widget is touched. If a theme overrides `PS1` after us, `B` is missing, which is harmless: Prompt and Input are handled alike.
+- `PS2` carries `OSC 6973;cont`: a submitted command was incomplete (open quote, `for` without `done`). The host sends `^C` and puts the text back into the editor with a notice.
+- `PATH` is sent (`OSC 6973;path`) whenever it changed, for command completion.
 - Private **OSC 6973** carries our own messages: completion results, the submit acknowledgement and the integration version.
 
 ### 6.3 Prompt
@@ -438,7 +442,7 @@ Our UI surface is large but **bounded and known**: headers, rail, palette list, 
 - The docs say: **"not a sandbox"**.
 
 ### 11.5 CLI
-- `tblocked plugin …` runs the same `tb-plugin` host code **headless**, with no window and no wgpu.
+- `tb plugin …` runs the same `tb-plugin` host code **headless**, with no window and no wgpu.
 - `check` drives a real handshake, validates every `render` against the schema, and outputs `--json` for agents.
 
 ---
@@ -492,6 +496,89 @@ These go into the baseline, and they are 🟡 proposals until the Phase 0 number
 
 ---
 
+### 15.3 Phase 0 baseline (measured 2026-11-28)
+Release build, Apple M4, macOS 27.0.1, one 980×620 pt window on a Retina display, one zsh pane. The raw table is in `bench/results.md`.
+
+| scenario | measured | target (§15.1) |
+|---|---|---|
+| idle footprint | **135 MB** (79 MB of it "owned graphics", 29 MB swapchain) | ≤ 80 MB ✗ |
+| idle CPU, cursor blinking | 0.4% | < 0.3% ≈ |
+| idle CPU, blink stopped | 0.0% | 0.0% ✓ |
+| our event-loop wakeups once settled | **0/s** (the ~0.7/s that `top` reports come from AppKit/Metal system threads) | ~0 ✓ |
+| threads | 6–7 (main, tb-io, NSEventThread, Metal/dispatch workers) | ~4 of ours ✓ |
+| `cat` of 100 MB | 1.3 s including startup, peak 177 MB | responsive, bounded ✓ |
+| `seq 1..1,000,000` | 1.3 s, peak 176 MB (10k-line scrollback) | bounded ✓ |
+| binary | 7.0 MB, 146 crates in the dependency tree | — |
+
+**Finding: about 78 MB of fixed graphics memory comes from wgpu's presentation path.**
+- It is fixed: the same at ¼ and at 2× the window area, after 15 frames or after 430 frames.
+- It appears only when frames are presented to the window. Creating the device and pipelines costs 19 MB in total. Twenty offscreen submits cost about 2 MB.
+- It does not depend on present mode (Fifo or Immediate), colour space (sRGB or Display P3), memory hints, or what is drawn (the background alone costs the same).
+- A minimal native Metal app (Swift, MTKView, same window size, 15 frames) uses **45 MB in total**, with 1.7 MB of graphics memory.
+- So this cost is in wgpu's Metal surface path, not in Metal itself or in our scene. The cause is not yet identified.
+
+✅ **Decision (2026-11-28): accept about 135 MB for now** (option 3) and revisit later. Options considered:
+1. Keep wgpu and investigate further: find the cause in wgpu-hal's Metal surface code and fix it upstream or work around it.
+2. Write a thin direct-Metal `tb-render` for macOS. §3.1 keeps this to one crate; the shaders would be ported from WGSL to MSL. The expected footprint is about 55–60 MB.
+3. Accept about 135 MB for now and revisit later.
+
+Smaller wins that are available now:
+- `desired_maximum_frame_latency = 1` (2 swapchain images instead of 3) saves about 10 MB at this window size, at the risk of occasional stutter while output streams.
+
+### 15.4 Phase 1 measurements (2026-11-28)
+Measured with the screen locked, so the window was occluded and nothing was presented: graphics memory is far below the 15.3 numbers. To compare like with like, the Phase 0 commit was rebuilt and measured under the same conditions.
+
+| scenario | Phase 0 (f567b0d) | Phase 1 | |
+|---|---|---|---|
+| `cat` of 100 MB, wall incl. startup | 1.12 s, peak 50 MB | 1.40 s, peak 39 MB | +25% time: every byte of output is now kept as text (Phase 0 recycled a 10k-row ring); memory is lower and bounded by the cap |
+| `seq 1..1,000,000` | 1.26 s, peak 49 MB | 1.36 s, peak 40 MB | +8% |
+| frozen output held after either | n/a | 16–18 MB | the per-pane cap (16 MB) |
+| idle, 1 pane (occluded) | 17 MB, 0.0% CPU, 0.10 wakeups/s, 7 threads | 18 MB, 0.0% CPU, 0.07 wakeups/s, 5 threads | +1 MB: loaded history and the shell's names |
+
+Notes:
+- Block boundaries first cleared the live grid with `ESC[2J`, which alacritty implements by scrolling the screen into history; its history storage then grows by 1000 rows at once (~3 MB at 120 columns) and keeps them cached. Idle was 21 MB until clearing went through the grid API instead.
+- The first Phase 1 build took 9.9 s for the `cat`. Profiling showed every frame counting the wrapped rows of every line, while the IO thread waited on the pane lock. Fixed with an incremental row index per block (a checkpoint every 1024 lines) and a 60 fps frame cap. Freezing then had per-cell overhead; fixed by appending runs of same-styled cells in one copy.
+- The scrollback cap (§15.1) is already in Phase 1, in a minimal form with hard-coded limits: without it, Phase 1 would have regressed memory against Phase 0's bounded 10k-row scrollback. Configurable limits arrive with `config.toml` (Phase 2).
+- The visible-window numbers (presentation memory, blink CPU) need a re-run with the screen unlocked: `scripts/measure.sh`.
+
+### 15.5 Phase 2 measurements (2026-11-28)
+Release build, window visible (screen unlocked), same machine. Phase 1 was rebuilt and measured alongside under the same conditions.
+
+| scenario | Phase 1 (521eaeb) | Phase 2 |
+|---|---|---|
+| idle footprint, 1 pane | — | 130 MB (79 MB graphics), as Phase 0's 135 MB |
+| idle CPU, blinking / settled | — | 0.4% / 0.0% |
+| idle wakeups once settled (`top`) | 1.8/s, 5 threads | 1.5–1.9/s, 6 threads (+ `tb-watch`); our event loop itself: 0 |
+| `cat` of 100 MB, warm | 1.45 s, peak ~157 MB | 1.45 s, peak ~159 MB |
+| `seq 1..1,000,000` | — | 1.36 s, peak 151 MB |
+| 1 pane → 4 panes in 2 tabs | — | 130 → 131 MB (+~0.3 MB per pane; each zsh is its own process) |
+| magnify | — | ~20 frames at `max_fps` 60, then 0 (the script's 11 undercounts: it starts the animation before the first frame is shown) |
+
+Notes:
+- **Config watching was first built on the `notify` crate's FSEvents backend: 2 extra threads and ~3.3 idle wakeups/s.** It was replaced by a 100-line kqueue watcher in `tb-platform` (one thread blocked in `kevent`, no timeout): no measurable idle cost. §2's "FSEvents thread" is now this thread.
+- Blur costs nothing unless a drawer or magnify is on screen: then each damaged frame also redraws what is behind at ¼ resolution plus 1–6 small Kawase passes. The two ¼-resolution textures (~1.2 MB at this window size) are created on first use and kept.
+- Panes over the window background are **not** blurred: the background is a smooth gradient, so blurring it changes nothing visible. The theme's `blur` value drives the drawer's glass. Real blur of the desktop behind the window (macOS vibrancy) is not done.
+
+### 15.6 Phase 3 measurements (2026-11-28)
+Release build, window visible, same machine; the Phase 2 commit (6d8ebfa) was rebuilt and run alternately with Phase 3 for the throughput check.
+
+| scenario | Phase 2 | Phase 3 |
+|---|---|---|
+| idle footprint, 1 pane | 130 MB (79 MB graphics) | 131 MB (80 MB graphics) |
+| idle CPU, blinking / settled | 0.4% / 0.0% | 0.4% / 0.0% |
+| idle wakeups once settled (`top`) | 1.5–1.9/s | 0.7/s |
+| `cat` of 100 MB, warm, alternating runs | 1.45–1.46 s | 1.45–1.49 s |
+| `seq 1..1,000,000` | 1.36 s, peak 151 MB | 1.40 s, peak 155 MB |
+| 1 pane → 4 panes in 2 tabs | 130 → 131 MB | 134 → 135 MB |
+| magnify | 11 frames | 11 frames |
+| search a full pane (16 MB, 207k lines) | — | 2–12 ms on the worker |
+| line filter on a 16 MB block | — | 2 ms on the worker |
+
+Notes:
+- The first `measure.sh` run showed `cat` at 1.98 s. Alternating the two binaries showed this was the first-run cost of reading the 100 MB file, for either build: there is no regression.
+- Thread counts (8 → 10 in the panes scenario) differ by idle macOS dispatch workqueue threads, which the OS adds and removes. tblocked's own threads are unchanged: main, `tb-io`, `tb-watch`, plus `tb-worker` only during a search and up to 30 s after it.
+- New memory: per pane, the view state (a few hundred bytes) and, while a search is open, up to 100k matches (16 bytes each). Search jobs share the output (`Arc`), they don't copy it.
+
 ## 16. Phasing
 ✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.
 - **Phase 0, skeleton and baseline:**
@@ -499,17 +586,17 @@ These go into the baseline, and they are 🟡 proposals until the Phase 0 number
   - a winit window with glass background passes 1–2, an atlas and the cell pass;
   - one zsh pane in **Classic** mode through `tb-platform` PTY + `Term`;
   - **record the baseline.**
-- **Phase 1, core identity:**
+- **Phase 1, core identity:** *(built on branch `phase-1`, 2026-11-28)*
   - shell bootstrap, OSC splitter, phase machine, frozen blocks with block headers;
   - the editor (macOS editing, undo, history, ghost suggestion, **local completion**);
   - the submit protocol;
   - `Running`/`FullScreen` raw input, the key encoder, paste, mouse in full screen.
-- **Phase 2, layout and look:**
+- **Phase 2, layout and look:** *(built on branch `phase-2`, 2026-11-28)*
   - tabs, split tree, resize, magnify, rail;
   - keymap + `config.toml` + hot reload;
   - theme derivation, glass, the theme editor drawer;
   - **session restore**.
-- **Phase 3, blocks power features:**
+- **Phase 3, blocks power features:** *(built on branch `phase-3`, 2026-11-28)*
   - sticky headers, folding/auto-fold;
   - search + filters + chip, search all panes, line filter, scrollbar markers;
   - decorations → vim links;
@@ -537,3 +624,77 @@ Each phase ends with: the measurement re-run, a short demo to the user, and FEAT
 - ✅ Phasing (§16); v1 = end of Phase 4.
 
 No open architecture questions. New questions that come up during the build get added here.
+
+### Phase 2 build notes (2026-11-28)
+- New crates as planned: `tb-layout` (split tree + TOML form) and `tb-config` (schema, presets, derivation, `toml_edit` writer). `tb-app` now holds tabs of `TerminalPane`s (Phase 1's app, per pane) in `terminal.rs`; `actions.rs` is the keymap; `geom.rs` is the `Geometry` that `tb-ui` computes (pane rects, PTY grids, hit regions) and the app uses for focus-by-direction and pointer routing.
+- 🟡 Theme derivation mixes colours in sRGB, exactly like the reference demo, rather than in OKLCH as §12 proposed: it matches what was agreed visually and is simpler. Easy to swap later.
+- 🟡 The config watcher is our own kqueue thread, not `notify` (§15.5).
+- ✅ Window opacity (FEATURES §15.13): render targets hold premultiplied alpha. The background writes `(colour × opacity, opacity)` over a transparent clear, so every straight-alpha draw keeps the target premultiplied. Plain panels now draw their tint over what is behind instead of recomputing the background (same pixels when opaque, cheaper). Backdrop panels replace what is under them in two draws (erase, then add the premultiplied blurred backdrop). Only when opacity < 1 are the window (`set_transparent`) and the Metal layer (`PostMultiplied`) made non-opaque, so an opaque window keeps the compositor's opaque fast path. Cost when used: the window server blends the window over what is behind it on every composite; no extra work in tblocked.
+- The scene gained per-layer glass panels and a blur point (`Scene::blur`); `tb-render` draws the background and the layers behind it into ¼-resolution textures and blurs them (§9.3 passes 4–5).
+- `--action <name>` drives actions headlessly (e.g. `--action split_right --action magnify`); any measurement flag implies `--no-session`, so measurements never touch the saved session.
+
+### Phase 3 build notes (2026-11-28)
+- **Search engine** in `tb-term::search`: one compiled query (`regex-automata`'s meta regex, already in the tree through alacritty, so no new crate) run line by line; matches are reported in display cells. Measured over a full pane (16 MB, 207k lines, release): 2–12 ms per search, 2 ms per line filter.
+- **Block output is `Arc<FrozenLines>`** so search jobs can hold it; the row index moved from `RefCell` to an uncontended `Mutex` to make it `Sync`. The IO thread changes output through `Arc::make_mut`, which copies only while a search still holds the old version (the running block, for the length of one job).
+- **The worker thread** (`tb-app::worker`) is as planned in §10: started by the first job, gone after 30 s idle, newer jobs cancel older ones for the same target. It runs pane searches, search all panes and line filters. Open searches re-run when a pane's block `generation` changes, and at most every 500 ms while a running block grows.
+- **One plan for clicks and drawing.** `tb-ui::list::plan` lays out the visible part of the block list (folds, line filters, "hidden" rows, the pinned header, links, markers) and returns rows plus hit regions; `layout()` keeps the hits and `build()` draws the same plan. A scroll target (`ScrollTarget::Block` / `Line`) set by the app is resolved by the plan and written back in `set_geometry`, so the app never needs row heights.
+- **Per-pane view state** (`tb-app::view::PaneUi`): auto-fold, per-block fold/collapse/line filter, selection, search (query, toggles, results, current match), filters, and which field has the keys. Key routing step 3 of §7.3 is `App::pane_layer_key`.
+- **zsh completion** as in §8, with two changes: the `compadd` stand-in records `-P`/`-p` prefixes, `-S` suffixes, `-d` descriptions and `IPREFIX` (so `--file=` stays), and the answer may take up to 1 s (the first Tab for a command loads its completion function). A late answer only applies if the buffer and caret are unchanged since Tab. Lesson: in the widget, `builtin typeset -ga x=()` is parsed as a function definition named `builtin`; declare and assign separately.
+- **Scrollback cap over all panes** (64 MB): checked when output arrives; the oldest finished block across panes goes first.
+- **`--then <action>`** (binary): dispatches actions once the `--run` commands are done and the shell is idle, for snapshots of selection, search and line filters.
+
+
+### Phase 4 build notes (in progress, branch `phase-4`)
+**Slice 1, `tb-plugin` + `tb plugin …` (done, headless, no UI yet):**
+- `view.rs` (ViewNode, tones, text extraction for ⌘F, `validate`), `protocol.rs` (HostMsg / PluginMsg, `parse_line`), `manifest.rs` (`plugin.toml`, palette / chip / decoration / block-action sections, validation, scan), `host.rs` (process group spawn, NDJSON framing ≤ 1 MB, permission enforcement for `run` / `open_url` / `context`, SIGSTOP/SIGCONT pause, SIGTERM→SIGKILL stop, 256 KB stderr and 512 KB protocol rings, backoff + restart policy), `check.rs`, `scaffold.rs`, `cli.rs`.
+- Errors carry exact JSON paths. serde loses the path inside internally tagged enums, so `view::culprit` finds the bad field by elimination; this is tested (`$.view.children[1].children[0].max`).
+- 🟡 Plugin pipes use three parked threads per running plugin (stdout reader that also reaps, stderr reader, stdin writer), **not** tb-io's kqueue loop as §3 planned. Zero cost while idle and far simpler; revisit only if many plugins run at once.
+- `check` audits children via `ps` and sockets via `lsof` (no libproc bindings needed). Forks of the plugin's own interpreter are not counted as new programs. Warns above 60 MB RSS or 10 renders/s. Observed idle RSS: bash 2–5 MB, python 15 MB, **node 80 MB**; the scaffold docs say to prefer bash/python for small widgets. The ts scaffold uses `node main.ts` (needs Node ≥ 23.6, no bun).
+- `tb plugin logs <name>` runs the plugin headless for N seconds and prints the rings (the app's live log goes in the manager pane's Protocol tab).
+- Still to do in Phase 4: built-in widgets (`tb-widgets`), the view renderer in `tb-ui`, widget/plugin pane kinds in `tb-app` + the rail, the plugin manager pane, hot reload, the palette, layout templates + drawer, chips, block actions, decorations from manifests.
+
+**Slice 2, widgets, view renderer, widget and plugin panes, hot reload (done):**
+- `tb-widgets`: `Collector` (sysinfo with minimal refresh kinds, 120-point rings) → `ViewNode`; `git_status` parses `git status --porcelain=v1 -b`. Nothing runs by itself: the app calls `sample(kind)` from a timer that exists only for visible kinds.
+- `tb-ui/viewdraw.rs`: one renderer for built-in and plugin views (layout while drawing, row = natural widths for text/stat/badge/button and the rest shared). Hover: dashed crosshair + a dot per series + tooltip with "12s ago" or the plugin's x label for sparklines, a value tooltip for bars, row highlight for tables. Hits come back as `Hit::Widget(pane, id)`; tables send `action#row`.
+- `tb-app/widgets.rs`: `App.widgets: HashMap<PaneId, WidgetPane>` beside `panes` (terminals). The split tree is untouched; terminal-only code already tolerated unknown ids, and `focused_pane()` falls back to the last focused terminal. Lifecycle: Idle → Starting (hello ≤ 5 s) → Running; hidden → SIGSTOP; hidden 5 min → Stopped; exit → Crashed with backoff per `restart`. Plugin events call the app's `Waker`, so no polling.
+- Session and layouts: widget leaves are written as `type = "widget", widget = "cpu"` and `type = "plugin", plugin = "name"`, and restored.
+- `tb-platform::watch::TreeWatcher` (kqueue) for plugin hot reload; the app compares directory mtimes to restart only what changed.
+- Not yet: the plugin manager pane, the palette, layout templates + drawer, chips, block actions, decorations from manifests, ⌘F inside widget panes.
+
+### 15.7 Phase 4 measurements (slice 2, 2026-11-28, `scripts/measure.sh widgets`)
+| scenario | footprint | CPU | idle wakeups |
+|---|---|---|---|
+| 5 built-in widgets visible (cpu, mem, net, procs, clock) | 133 MB | 1.7% | 0.0/s |
+| same 5 in a hidden tab | | 0.4% | 0.1/s |
+Baseline for comparison: 131–135 MB idle. The 0.4% is the cursor blink (it stops after 30 s idle).
+
+- Plugin palette entries (slice 3): `tb-app/src/invoke.rs` starts a transient `Instance` per use (no pane), sends `invoke`, routes non-view events through `plugin_effect` (shared with widget panes), and stops it after 10 s; two-step entries use the additive `choices` message (`Event::Choices`) and keep the process up to 30 s. `kind = "command"` is a pane-less plugin.
+- Plugin manager (slice 4): `Source::Manager` is a widget pane whose body view is built by `tb-app/src/manager.rs` (list, tabs and state in `WidgetPane.mgr`); `tb-ui/src/manager.rs` draws the list and tab strip around it and adds hit ids `__mgr_sel:` / `__mgr_tab:` / `__mgr_act:` that `widget_click` routes back. Processes and log rings come from the open plugin panes' `Instance`s; memory is a targeted sysinfo refresh of one pid per second while visible.
+- Layouts (slice 5): `tb-app/src/layouts.rs` parses `[layouts.*]` into a `tb_layout::Spec` (the session file's tree type) plus metadata, builds panes through `Tree::from_spec`, and edits config.toml through `tb-config` (`with_layout`, `without_layout`, `with_startup_layout`, toml_edit, comments preserved). Per-layout hotkeys become `Action::Layout(i)` in the keymap. UI: `tb-ui/src/layouts.rs` (drawer, thumbnails) and `menu.rs` (`＋ ▾`); naming a saved layout reuses the palette as an input step.
+- Chips (slice 6): `tb-plugin/src/chip.rs` runs a chip command (shared with `plugin check`); `tb-app/src/chips.rs` keeps sources (from enabled plugins), a 10 s cache keyed by (plugin, label, cwd) and in-flight set, refreshes from `Polled.prompt`/`cwd_changed` for panes in the active tab, and copies results to `TerminalPane.chips`, which `tb-ui/src/input.rs` draws.
+- Block actions (slice 7): block-action plugins are one-shot `Invocation`s (`invoke.rs`) carrying the pane and block; the answer lands in `PaneUi.results`, which `tb-ui/src/list.rs` lays out as `Seg::Result` (rows measured with `viewdraw` and a sizing-only `Tones`) and draws with `viewdraw` above the list layer. Buttons come from `PaneUi.block_actions`, synced by the app when plugins change.
+- Decorations (slice 8): rules are compiled once per plugin scan into `PaneUi.decorations` (an `Arc` shared by all panes); `links_in` in `tb-ui/src/list.rs` adds their spans, and `TerminalPane::update_decoration_counts` fills `PaneUi.deco_counts` once per finished block, which `draw_header` shows.
+- ⌘F in widget panes (slice 9): `WidgetPane.find` holds the query; `tb-ui/src/widgetfind.rs` lays out the bar above the view; `viewdraw` takes a matcher, highlights matching text runs and returns their offsets (`ViewOut.finds`, copied to `PaneGeom.finds`), which the app uses to scroll to the current match at the next layout.
+
+### 15.7 addendum: end of Phase 4 (2026-11-28, a9e9ec8 + the `--stats` fix, Apple M4, macOS 27.0.1)
+Full `scripts/measure.sh` run (rows in `bench/results.md`):
+
+| scenario | footprint | CPU | idle wakeups |
+|---|---|---|---|
+| idle, 1 pane, cursor blinking | 131 MB (graphics 80 MB) | 0.5% | 2.5/s |
+| idle, 1 pane, settled (after 30 s) | | 0.0% | 2.3/s |
+| 1 pane → 4 panes (2 tabs), idle | 134 → 135 MB | | |
+| cat 100 MB / seq 1..1,000,000 | peak 164 MB | 1.38 s / 1.27 s total | |
+| 5 built-in widgets visible | 142 MB | 2.3% | 3.6/s |
+| same 5 widgets in a hidden tab | | 0.5% (the cursor blink) | 2.6/s |
+| python plugin widget, visible | 131 MB (plugin process 5 MB) | 0.7% + 0.0% plugin | |
+| python plugin widget, hidden (SIGSTOP) | 131 MB (plugin 5 MB) | 0.5% + 0.0% plugin | |
+| plugin manager pane visible | 131 MB | 0.6% | 3.5/s |
+
+Reading: the idle baseline is unchanged from Phase 0 (131–135 MB). Five visible widgets cost about 11 MB and 2% CPU (slightly more than the 1.7% of slice 2: the processes table now lists up to 120 rows and a pid column); hidden, they cost nothing beyond the blink. A python plugin is 5 MB of its own and rounds to 0% CPU at one render a second; hiding its pane stops it. The manager pane adds nothing measurable. An earlier `measure.sh` hang was our bug, not the screen: in Phase 4 `print_stats` (used by `--stats`, which the `idle` scenario passes) locked the pane's session twice in one expression, and the mutex is not reentrant. Fixed; `measure.sh` also had a bash 3.2 empty-array error in the new `plugin` scenario, fixed.
+
+What was measured without a window:
+- Search over a full pane (16 MB, 207k lines): 12.1 ms lazy, 1.8 ms for a literal; unchanged from Phase 3.
+- A python widget plugin (`tb plugin check`, 4 s soak): peak 15 MB RSS, 1.2 renders/s.
+- Costs added in this phase that run only on events: chips (a short process at a prompt in a new directory, at most every 10 s per directory, active tab only), decoration counts (once per finished block, ≤ 50,000 lines), palette invocations and block actions (a process per use, stopped after ≤ 10 s). Nothing added runs on a timer while idle, apart from the manager pane's 1 s refresh while it is visible and the existing visible-widget sampling.
+

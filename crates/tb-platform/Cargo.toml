@@ -1,0 +1,11 @@
+[package]
+name = "tb-platform"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+rustix.workspace = true
+libc.workspace = true
+log.workspace = true

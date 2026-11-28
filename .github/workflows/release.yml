@@ -1,0 +1,31 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  SHELL: /bin/zsh
+
+jobs:
+  release:
+    runs-on: macos-latest   # Apple Silicon, arm64 only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked -- --test-threads=1
+      - name: Bundle
+        run: TB_VERSION="${GITHUB_REF_NAME#v}" scripts/bundle.sh --dist
+      # Unsigned for now. To sign + notarize, add a codesign/notarytool/stapler step here
+      # using repo secrets (Developer ID cert, Apple ID, team ID, app-specific password).
+      - name: Zip
+        run: ditto -c -k --keepParent target/tblocked.app "tblocked-${GITHUB_REF_NAME}-arm64.zip"
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$GITHUB_REF_NAME" "tblocked-${GITHUB_REF_NAME}-arm64.zip" \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            --notes "Unsigned build (Apple Silicon). First launch: right-click → Open, or \`xattr -dr com.apple.quarantine tblocked.app\`. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."

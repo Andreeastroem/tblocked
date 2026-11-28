@@ -1,0 +1,13 @@
+[package]
+name = "tb-layout"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+tb-scene.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

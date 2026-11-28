@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="currentColor" color="#6a78ff">
+  <title>tblocked mark: flat, single colour (uses currentColor)</title>
+  <rect x="241" y="241" width="170" height="170" rx="30"/>
+  <rect x="427" y="241" width="170" height="170" rx="30"/>
+  <rect x="427" y="427" width="170" height="170" rx="30"/>
+  <rect x="427" y="613" width="170" height="170" rx="30"/>
+  <rect x="613" y="241" width="170" height="170" rx="30" opacity="0.55" transform="translate(22 70) rotate(14 698 326)"/>
+</svg>

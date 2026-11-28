@@ -1,0 +1,12 @@
+[package]
+name = "tb-term"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+alacritty_terminal.workspace = true
+log.workspace = true
+unicode-width.workspace = true
+regex-automata.workspace = true

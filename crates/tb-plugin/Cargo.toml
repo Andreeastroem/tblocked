@@ -1,0 +1,15 @@
+[package]
+name = "tb-plugin"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json = "1"
+serde_path_to_error = "0.1"
+schemars = "1"
+toml.workspace = true
+libc.workspace = true
+regex-automata.workspace = true
