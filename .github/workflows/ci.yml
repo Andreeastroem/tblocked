@@ -13,7 +13,7 @@ env:
 
 jobs:
   test:
-    runs-on: macos-14
+    runs-on: macos-latest   # Apple Silicon, arm64 only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
