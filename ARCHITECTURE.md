@@ -676,8 +676,22 @@ Baseline for comparison: 131–135 MB idle. The 0.4% is the cursor blink (it sto
 - Decorations (slice 8): rules are compiled once per plugin scan into `PaneUi.decorations` (an `Arc` shared by all panes); `links_in` in `tb-ui/src/list.rs` adds their spans, and `TerminalPane::update_decoration_counts` fills `PaneUi.deco_counts` once per finished block, which `draw_header` shows.
 - ⌘F in widget panes (slice 9): `WidgetPane.find` holds the query; `tb-ui/src/widgetfind.rs` lays out the bar above the view; `viewdraw` takes a matcher, highlights matching text runs and returns their offsets (`ViewOut.finds`, copied to `PaneGeom.finds`), which the app uses to scroll to the current match at the next layout.
 
-### 15.7 addendum: end of Phase 4 (2026-11-28)
-Not re-run: the window-level numbers (idle footprint, CPU and wakeups with widgets, a plugin, the manager). `scripts/measure.sh all` hung in its first scenario: with the screen locked or the window occluded the app's timers don't fire, so `--exit-after 75` never ended (the process was still there after 20 minutes). Run it with the screen unlocked and the window visible. `measure.sh` gained two scenarios for that run: `plugin` (a python widget that renders once a second, visible vs hidden tab, app CPU plus the plugin's process and its RSS) and `manager` (the manager pane visible, refreshing once a second); both are untested.
+### 15.7 addendum: end of Phase 4 (2026-11-28, a9e9ec8 + the `--stats` fix, Apple M4, macOS 27.0.1)
+Full `scripts/measure.sh` run (rows in `bench/results.md`):
+
+| scenario | footprint | CPU | idle wakeups |
+|---|---|---|---|
+| idle, 1 pane, cursor blinking | 131 MB (graphics 80 MB) | 0.5% | 2.5/s |
+| idle, 1 pane, settled (after 30 s) | | 0.0% | 2.3/s |
+| 1 pane → 4 panes (2 tabs), idle | 134 → 135 MB | | |
+| cat 100 MB / seq 1..1,000,000 | peak 164 MB | 1.38 s / 1.27 s total | |
+| 5 built-in widgets visible | 142 MB | 2.3% | 3.6/s |
+| same 5 widgets in a hidden tab | | 0.5% (the cursor blink) | 2.6/s |
+| python plugin widget, visible | 131 MB (plugin process 5 MB) | 0.7% + 0.0% plugin | |
+| python plugin widget, hidden (SIGSTOP) | 131 MB (plugin 5 MB) | 0.5% + 0.0% plugin | |
+| plugin manager pane visible | 131 MB | 0.6% | 3.5/s |
+
+Reading: the idle baseline is unchanged from Phase 0 (131–135 MB). Five visible widgets cost about 11 MB and 2% CPU (slightly more than the 1.7% of slice 2: the processes table now lists up to 120 rows and a pid column); hidden, they cost nothing beyond the blink. A python plugin is 5 MB of its own and rounds to 0% CPU at one render a second; hiding its pane stops it. The manager pane adds nothing measurable. An earlier `measure.sh` hang was our bug, not the screen: in Phase 4 `print_stats` (used by `--stats`, which the `idle` scenario passes) locked the pane's session twice in one expression, and the mutex is not reentrant. Fixed; `measure.sh` also had a bash 3.2 empty-array error in the new `plugin` scenario, fixed.
 
 What was measured without a window:
 - Search over a full pane (16 MB, 207k lines): 12.1 ms lazy, 1.8 ms for a literal; unchanged from Phase 3.

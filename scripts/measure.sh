@@ -137,7 +137,7 @@ T
   for mode in visible hidden; do
     local extra=()
     [ "$mode" = hidden ] && extra=(--action new_tab)
-    TBLOCKED_PLUGINS_DIR="$TMP/plugins" "$BIN" --action plugin_widget_0 "${extra[@]}" --exit-after 40 >/dev/null 2>&1 &
+    TBLOCKED_PLUGINS_DIR="$TMP/plugins" "$BIN" --action plugin_widget_0 ${extra[@]+"${extra[@]}"} --exit-after 40 >/dev/null 2>&1 &
     local pid=$!
     sleep 8
     local kid; kid=$(pgrep -P "$pid" | head -1)

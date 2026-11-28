@@ -214,7 +214,11 @@ impl Main {
         let (frames, bytes, io_wakes, blocks, frozen, panes) = match &self.running {
             Some(r) => {
                 let (blocks, frozen) = match r.app.terminal_pane() {
-                    Some(p) => (p.term().session.blocks.len(), p.term().session.frozen_heap_bytes()),
+                    // One lock for both (the guard is not reentrant).
+                    Some(p) => {
+                        let t = p.term();
+                        (t.session.blocks.len(), t.session.frozen_heap_bytes())
+                    }
                     None => (0, 0),
                 };
                 (

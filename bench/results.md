@@ -95,3 +95,32 @@ Notes (Phase 3):
 |---|---|---|---|---|
 | 5 built-in widgets visible (6–26 s) | 51 MB | 1.5% | 4.2/s | |
 | same 5 widgets in a hidden tab | | 0.0% | 3.5/s | |
+
+### 2026-11-28 · a9e9ec8+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| python plugin widget, visible | 141 MB (plugin 5 MB) | 0.7% + 0.0% plugin | | |
+| python plugin widget, hidden | 131 MB (plugin 5 MB) | 0.5% + 0.0% plugin | | |
+
+### 2026-11-28 · a9e9ec8+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| plugin manager pane visible (6–26 s) | 131 MB | 0.6% | 3.5/s | |
+
+### 2026-11-28 · a9e9ec8+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| idle, 1 pane, blinking (5–25 s) | 131 MB (graphics 80 MB) | 0.5% | 2.5/s | 8 |
+| idle, 1 pane, settled (35–65 s) | | 0.0% | 2.3/s | |
+| cat 100 MB file (wall incl. startup) | peak 164 MB | 1.38s total | | |
+| seq 1..1,000,000 (blocks, 16 MB cap) | peak 164 MB | 1.27s total | | |
+| 1 pane → 4 panes (2 tabs), idle | 134 MB → 135 MB | | | 9 |
+| magnify animation (frames, max_fps 60) | | 11 frames | | |
+| 5 built-in widgets visible (6–26 s) | 142 MB | 2.3% | 3.6/s | |
+| same 5 widgets in a hidden tab | | 0.5% | 2.6/s | |
+| python plugin widget, visible | 131 MB (plugin 5 MB) | 0.7% + 0.0% plugin | | |
+| python plugin widget, hidden | 131 MB (plugin 5 MB) | 0.5% + 0.0% plugin | | |
+| plugin manager pane visible (6–26 s) | 131 MB | 0.6% | 3.5/s | |
