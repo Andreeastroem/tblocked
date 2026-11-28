@@ -25,6 +25,8 @@ pub const PLUGIN_DEBOUNCE: Duration = Duration::from_millis(300);
 pub enum Source {
     Builtin(Kind),
     Plugin(String),
+    /// The plugin manager pane.
+    Manager,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +48,10 @@ pub struct WidgetPane {
     raw: ViewNode,
     /// Table sort chosen by clicking a header (or `s`): column, descending.
     pub sort: Option<crate::tablesort::Sort>,
+    /// The plugin manager's state (unused by other panes).
+    pub mgr: crate::manager::MgrState,
+    /// Keep the view scrolled to its end as it grows (the protocol log).
+    pub follow: bool,
     order: Vec<String>,
     ranked_at: Option<Instant>,
     pub scroll: f32,
@@ -68,12 +74,15 @@ impl WidgetPane {
         let view = match &source {
             Source::Builtin(_) => ViewNode::Text { value: "…".into(), tone: Some(Tone::Dim), size: None },
             Source::Plugin(_) => ViewNode::Text { value: "starting…".into(), tone: Some(Tone::Dim), size: None },
+            Source::Manager => ViewNode::Text { value: "…".into(), tone: Some(Tone::Dim), size: None },
         };
         WidgetPane {
             source,
             raw: view.clone(),
             view,
             sort: None,
+            mgr: Default::default(),
+            follow: false,
             order: Vec::new(),
             ranked_at: None,
             scroll: 0.0,
@@ -95,6 +104,7 @@ impl WidgetPane {
         match &self.source {
             Source::Builtin(k) => k.name(),
             Source::Plugin(n) => n,
+            Source::Manager => "manager",
         }
     }
 
@@ -105,7 +115,13 @@ impl WidgetPane {
         for line in msg.lines() {
             children.push(ViewNode::Text { value: line.to_string(), tone: Some(Tone::Dim), size: None });
         }
-        children.push(ViewNode::Button { id: "__restart".into(), label: "restart".into() });
+        children.push(ViewNode::Row {
+            children: vec![
+                ViewNode::Button { id: "__restart".into(), label: "restart".into() },
+                ViewNode::Button { id: "__open_manager".into(), label: "open in manager".into() },
+            ],
+            gap: None,
+        });
         ViewNode::Col { children, gap: None }
     }
 
@@ -146,6 +162,37 @@ impl WidgetPane {
             }
         }
         n(&self.raw).unwrap_or(0)
+    }
+
+    /// The running process's logs.
+    pub fn logs(&self) -> Option<std::sync::Arc<std::sync::Mutex<host::Logs>>> {
+        self.inst.as_ref().map(|i| i.logs.clone())
+    }
+
+    /// (pid, messages sent, messages received, uptime, restarts) of the running process.
+    pub fn process_info(&self) -> Option<(u32, u64, u64, Duration, u32)> {
+        let i = self.inst.as_ref()?;
+        let l = i.logs.lock().unwrap();
+        Some((i.pid, l.sent, l.received, l.started.elapsed(), self.restarts))
+    }
+
+    pub fn set_follow(&mut self, on: bool) {
+        self.follow = on;
+    }
+
+    /// Stop the process. With a reason it stays down (shown as a stopped plugin); without,
+    /// it starts again when next visible.
+    pub fn stop_with(&mut self, reason: Option<String>) {
+        if let Some(i) = self.inst.take() {
+            i.stop();
+        }
+        self.hello_by = None;
+        self.restart_at = None;
+        self.paused = false;
+        self.status = match reason {
+            Some(r) => Status::Crashed(r),
+            None => Status::Idle,
+        };
     }
 
     pub fn running(&self) -> bool {
@@ -200,16 +247,21 @@ impl App {
 
     /// Widget plugins found in the plugins directory, for the rail and the palette.
     pub fn rescan_plugins(&mut self) {
-        self.plugin_widgets = tb_plugin::manifest::scan(&tb_plugin::plugins_dir())
+        let all: Vec<Plugin> = tb_plugin::manifest::scan(&tb_plugin::plugins_dir())
             .into_iter()
             .filter_map(|(dir, m)| m.ok().map(|manifest| Plugin { dir, manifest }))
-            .filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty())
             .collect();
+        let all: Vec<Plugin> = all.into_iter().filter(|p| !crate::manager::disabled_marker(&p.dir).exists()).collect();
+        self.palette_plugins =
+            all.iter().filter(|p| !p.manifest.palette.is_empty() && !p.manifest.command.is_empty()).cloned().collect();
+        self.plugin_widgets =
+            all.into_iter().filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty()).collect();
     }
 
     pub fn widget_title(&self, id: PaneId) -> Option<String> {
         let w = self.widgets.get(&id)?;
         Some(match &w.source {
+            Source::Manager => "Plugin manager".to_string(),
             Source::Builtin(k) => k.title().to_string(),
             Source::Plugin(n) => self
                 .plugin_widgets
@@ -223,6 +275,7 @@ impl App {
     pub fn widget_icon(&self, id: PaneId) -> String {
         match self.widgets.get(&id).map(|w| &w.source) {
             Some(Source::Builtin(k)) => k.icon().to_string(),
+            Some(Source::Manager) => "⬡".to_string(),
             Some(Source::Plugin(n)) => {
                 self.plugin_widgets.iter().find(|p| p.manifest.name == *n).map_or("◇".into(), |p| p.manifest.icon_glyph())
             }
@@ -263,6 +316,10 @@ impl App {
         let Some(w) = self.widgets.get_mut(&id) else { return false };
         let before = w.scroll;
         w.scroll = (w.scroll - delta_px).clamp(0.0, w.max_scroll);
+        if w.follow {
+            // Scrolling up leaves the tail; scrolling back to the end follows it again.
+            w.follow = w.scroll >= w.max_scroll - 1.0;
+        }
         w.scroll != before
     }
 
@@ -271,7 +328,7 @@ impl App {
         for pg in &g.panes {
             let Some(w) = self.widgets.get_mut(&pg.id) else { continue };
             w.max_scroll = (pg.view_height - pg.body.h).max(0.0);
-            w.scroll = w.scroll.clamp(0.0, w.max_scroll);
+            w.scroll = if w.follow { w.max_scroll } else { w.scroll.clamp(0.0, w.max_scroll) };
             let size = (pg.grid.cols, pg.grid.rows);
             if size != w.grid {
                 w.grid = size;
@@ -284,6 +341,14 @@ impl App {
 
     /// A click on a button, list item or table action in a widget pane.
     pub fn widget_click(&mut self, id: PaneId, target: &str) -> bool {
+        if target.starts_with("__mgr_") {
+            return self.manager_click(id, target);
+        }
+        if target == "__open_manager" {
+            let name = self.widgets.get(&id).map(|w| w.name().to_string());
+            self.open_manager(name.as_deref());
+            return true;
+        }
         let Some(w) = self.widgets.get_mut(&id) else { return false };
         if let Some(col) = target.strip_prefix("__sort#").and_then(|c| c.parse::<usize>().ok()) {
             w.sort_by(col);
@@ -335,15 +400,21 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(t) = self.invocations_deadline() {
+            min(t);
+        }
+        if let Some(t) = self.managers_deadline() {
+            min(t);
+        }
         best
     }
 
     /// Run what is due. Returns true if a redraw is needed.
     pub(crate) fn tick_widgets(&mut self, now: Instant) -> bool {
+        let mut redraw = self.drive_invocations(now) | self.tick_managers(now);
         if self.widgets.is_empty() {
-            return false;
+            return redraw;
         }
-        let mut redraw = false;
 
         // Built-in kinds: sample each visible kind once, however many panes show it.
         let mut kinds: Vec<Kind> = self
@@ -451,12 +522,24 @@ impl App {
         redraw
     }
 
+    /// Restart a plugin pane's process now.
+    pub(crate) fn restart_plugin_pane(&mut self, id: PaneId) {
+        if let Some(w) = self.widgets.get_mut(&id) {
+            w.stop_with(None);
+            w.restarts = 0;
+        }
+    }
+
     fn start_plugin(&mut self, id: PaneId, now: Instant) {
         let theme_dark = !self.tokens.light;
         let wake = self.wake.clone();
         let Some(w) = self.widgets.get_mut(&id) else { return };
         let Source::Plugin(name) = w.source.clone() else { return };
         w.restart_at = None;
+        if crate::manager::disabled_marker(&tb_plugin::plugins_dir().join(&name)).exists() {
+            w.status = Status::Crashed("disabled in the plugin manager (enable it there)".into());
+            return;
+        }
         let plugin = match tb_plugin::manifest::load(&tb_plugin::plugins_dir(), &name) {
             Ok(p) => p,
             Err(e) => {
@@ -481,6 +564,55 @@ impl App {
             }
             Err(e) => w.status = Status::Crashed(format!("cannot start `{}`: {e}", plugin.manifest.command.join(" "))),
         }
+    }
+
+    /// What a plugin message that is not about its view does: toast, run in the terminal
+    /// focused last, open a URL, log. Shared by widget panes and palette invocations (the
+    /// host already dropped what the manifest does not allow). True if a redraw is due.
+    pub(crate) fn plugin_effect(&mut self, name: &str, ev: Event) -> bool {
+        let mut redraw = false;
+        match ev {
+            Event::Notify(text) => {
+                self.toast(format!("{name}: {text}"), false);
+                redraw = true;
+            }
+            Event::Run(cmd) => {
+                let mut history = std::mem::take(&mut self.history);
+                if let Some(p) = self.panes.get_mut(&self.last_terminal) {
+                    p.run_command(&cmd, &mut history);
+                }
+                self.history = history;
+                redraw = true;
+            }
+            Event::OpenUrl(url) => {
+                if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+                    tb_platform::open::open_url(&url);
+                } else {
+                    self.toast(format!("{name}: refused to open \"{url}\" (only http, https and mailto)"), true);
+                    redraw = true;
+                }
+            }
+            Event::Log { level, msg } => {
+                use tb_plugin::protocol::Level;
+                match level {
+                    Level::Error => log::error!("plugin {name}: {msg}"),
+                    Level::Warn => log::warn!("plugin {name}: {msg}"),
+                    _ => log::info!("plugin {name}: {msg}"),
+                }
+            }
+            Event::Denied { kind, fix } => {
+                self.toast(format!("{name}: `{kind}` denied. {}", fix.replace('\n', " ")), true);
+                redraw = true;
+            }
+            Event::Invalid { problems, .. } => {
+                if let Some(p) = problems.first() {
+                    self.toast(format!("{name}: invalid message at {}: {}", p.path, p.error), true);
+                    redraw = true;
+                }
+            }
+            _ => {}
+        }
+        redraw
     }
 
     fn drain_plugin(&mut self, id: PaneId, now: Instant) -> bool {
@@ -508,44 +640,13 @@ impl App {
                         redraw |= w.set_view(view, Instant::now());
                     }
                 }
-                Event::Notify(text) => {
-                    self.toast(format!("{name}: {text}"), false);
-                    redraw = true;
-                }
-                Event::Run(cmd) => {
-                    let mut history = std::mem::take(&mut self.history);
-                    if let Some(p) = self.panes.get_mut(&self.last_terminal) {
-                        p.run_command(&cmd, &mut history);
-                    }
-                    self.history = history;
-                    redraw = true;
-                }
-                Event::OpenUrl(url) => {
-                    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-                        tb_platform::open::open_url(&url);
-                    } else {
-                        self.toast(format!("{name}: refused to open \"{url}\" (only http, https and mailto)"), true);
-                        redraw = true;
-                    }
-                }
-                Event::Log { level, msg } => {
-                    use tb_plugin::protocol::Level;
-                    match level {
-                        Level::Error => log::error!("plugin {name}: {msg}"),
-                        Level::Warn => log::warn!("plugin {name}: {msg}"),
-                        _ => log::info!("plugin {name}: {msg}"),
-                    }
-                }
-                Event::Denied { kind, fix } => {
-                    self.toast(format!("{name}: `{kind}` denied. {}", fix.replace('\n', " ")), true);
-                    redraw = true;
-                }
-                Event::Invalid { problems, .. } => {
-                    if let Some(p) = problems.first() {
-                        self.toast(format!("{name}: invalid message at {}: {}", p.path, p.error), true);
-                        redraw = true;
-                    }
-                }
+                Event::Choices(_) => {} // only palette invocations ask for choices
+                ev @ (Event::Notify(_)
+                | Event::Run(_)
+                | Event::OpenUrl(_)
+                | Event::Log { .. }
+                | Event::Denied { .. }
+                | Event::Invalid { .. }) => redraw |= self.plugin_effect(&name, ev),
                 Event::Exited { code, signal, ran } => {
                     let Some(w) = self.widgets.get_mut(&id) else { continue };
                     let stderr = w.inst.as_ref().map(|i| i.logs.lock().unwrap().stderr.last(4).join("\n")).unwrap_or_default();

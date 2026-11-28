@@ -13,6 +13,8 @@ pub enum Kind {
     #[default]
     Widget,
     BlockAction,
+    /// No pane: contributes palette entries (and chips, decorations).
+    Command,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]

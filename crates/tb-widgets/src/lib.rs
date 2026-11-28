@@ -197,6 +197,13 @@ impl Collector {
         }
     }
 
+    /// Resident memory of one process, in bytes (a targeted refresh, not a full walk).
+    pub fn rss(&mut self, pid: u32) -> Option<u64> {
+        let pid = sysinfo::Pid::from_u32(pid);
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
+        self.sys.process(pid).map(|p| p.memory())
+    }
+
     /// Refresh only what `kind` shows.
     pub fn sample(&mut self, kind: Kind) {
         match kind {

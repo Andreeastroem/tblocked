@@ -15,6 +15,10 @@ pub enum Action {
     RenameTab,
     /// The keybindings list.
     Keys,
+    /// The command palette.
+    Palette,
+    /// The plugin manager pane.
+    PluginManager,
     /// ⌘= / ⌘− / ⌘0: text size.
     FontBigger,
     FontSmaller,
@@ -59,6 +63,8 @@ impl Action {
             Action::NewTab => "new_tab".into(),
             Action::RenameTab => "rename_tab".into(),
             Action::Keys => "keys".into(),
+            Action::Palette => "palette".into(),
+            Action::PluginManager => "plugin_manager".into(),
             Action::FontBigger => "font_bigger".into(),
             Action::FontSmaller => "font_smaller".into(),
             Action::FontReset => "font_reset".into(),
@@ -114,6 +120,8 @@ impl Action {
             "new_tab" => Action::NewTab,
             "rename_tab" => Action::RenameTab,
             "keys" => Action::Keys,
+            "palette" => Action::Palette,
+            "plugin_manager" => Action::PluginManager,
             "font_bigger" => Action::FontBigger,
             "font_smaller" => Action::FontSmaller,
             "font_reset" => Action::FontReset,
@@ -273,6 +281,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("cmd+alt+g", "widget_git"),
     ("cmd+alt+o", "widget_clock"),
     ("cmd+alt+r", "rename_tab"),
+    ("cmd+shift+p", "palette"),
     ("cmd+/", "keys"),
     ("cmd+q", "quit"),
 ];

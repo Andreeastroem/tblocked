@@ -31,6 +31,7 @@ pub enum Event {
     Run(String),
     OpenUrl(String),
     Log { level: Level, msg: String },
+    Choices(Vec<crate::protocol::Choice>),
     /// A message the manifest does not allow. `fix` is the exact manifest line to add.
     Denied { kind: &'static str, fix: String },
     /// A line that is not a valid message, with every problem and its JSON path.
@@ -303,6 +304,7 @@ fn read_stdout(
                     PluginMsg::Run { command } => Event::Run(command),
                     PluginMsg::OpenUrl { url } => Event::OpenUrl(url),
                     PluginMsg::Log { level, msg } => Event::Log { level, msg },
+                    PluginMsg::Choices { items } => Event::Choices(items),
                 },
             },
         };

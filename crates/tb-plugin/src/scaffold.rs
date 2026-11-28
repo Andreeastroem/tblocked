@@ -164,6 +164,15 @@ one JSON object per line, UTF-8. **stdout carries protocol messages only. Log to
 - `{"type":"notify","text":"…"}`, `{"type":"log","level":"info","msg":"…"}`
 - `{"type":"run","command":"…"}`: needs `permissions.terminal = ["run"]`.
 - `{"type":"open_url","url":"…"}`: needs `permissions.open_url = true`.
+- `{"type":"choices","items":[{"label":"…","value":"…"?,"hint":"…"?}]}`: the answer to a palette entry whose label ends in "…" (see below).
+
+`kind = "command"` is a plugin without a pane (palette entries only; no `render` needed).
+
+## Palette entries (`[[palette]]` in `plugin.toml`: `id`, `label`)
+The host starts your process only when the entry is used, sends `init`, waits for `hello`, then sends `invoke {action:<id>}`.
+- Label without "…": do the thing (`notify`, `run`, `open_url`, `render`). The process is stopped ~10 s later.
+- Label ending in "…": `invoke` arrives with no `arg`; answer with one `choices` message. When the user picks one you get
+  `invoke {action:<id>, arg:<value>}` on the same process; then do the thing.
 
 ## Host → plugin
 `event {event:"click", target:<button id or row action id>, data}`, `context {cwd, git}` (only with `permissions.context = true`),

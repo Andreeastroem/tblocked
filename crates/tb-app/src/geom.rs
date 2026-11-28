@@ -122,6 +122,10 @@ pub enum Hit {
     /// The keybindings list, and outside it (closes it).
     Keys,
     KeysBackdrop,
+    /// A palette entry (its index in the shown list), the panel, and outside it.
+    Pal(usize),
+    PalPanel,
+    PalBackdrop,
 }
 
 #[derive(Clone, Debug, PartialEq)]

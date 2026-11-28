@@ -667,3 +667,7 @@ No open architecture questions. New questions that come up during the build get 
 | 5 built-in widgets visible (cpu, mem, net, procs, clock) | 133 MB | 1.7% | 0.0/s |
 | same 5 in a hidden tab | | 0.4% | 0.1/s |
 Baseline for comparison: 131–135 MB idle. The 0.4% is the cursor blink (it stops after 30 s idle).
+
+- Plugin palette entries (slice 3): `tb-app/src/invoke.rs` starts a transient `Instance` per use (no pane), sends `invoke`, routes non-view events through `plugin_effect` (shared with widget panes), and stops it after 10 s; two-step entries use the additive `choices` message (`Event::Choices`) and keep the process up to 30 s. `kind = "command"` is a pane-less plugin.
+- Plugin manager (slice 4): `Source::Manager` is a widget pane whose body view is built by `tb-app/src/manager.rs` (list, tabs and state in `WidgetPane.mgr`); `tb-ui/src/manager.rs` draws the list and tab strip around it and adds hit ids `__mgr_sel:` / `__mgr_tab:` / `__mgr_act:` that `widget_click` routes back. Processes and log rings come from the open plugin panes' `Instance`s; memory is a targeted sysinfo refresh of one pid per second while visible.
+

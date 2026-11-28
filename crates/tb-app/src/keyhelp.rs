@@ -13,6 +13,7 @@ enum Src {
 }
 
 const ROWS: &[(Src, &str)] = &[
+    (Src::Actions(&["palette"]), "Command palette"),
     (Src::Actions(&["new_tab", "close_pane", "new_pane"]), "New tab · close pane · new terminal pane"),
     (Src::Actions(&["rename_tab"]), "Rename the tab (or double-click it)"),
     (Src::Actions(&["prev_tab", "next_tab"]), "Previous / next tab"),
@@ -107,9 +108,10 @@ mod tests {
     fn rows_show_the_keys_in_force() {
         let (k, _) = Keymap::new(std::iter::empty());
         let r = rows(&k);
-        assert_eq!(r[0].0, "⌘T · ⌘W · ⌘N");
+        assert_eq!(r[0].0, "⇧⌘P");
+        assert_eq!(r[1].0, "⌘T · ⌘W · ⌘N");
         let ov = ("cmd+shift+t".to_string(), "new_tab".to_string());
         let (k, _) = Keymap::new([(&ov.0, &ov.1)]);
-        assert!(rows(&k)[0].0.contains("⌘T"), "{:?}", rows(&k)[0]);
+        assert!(rows(&k)[1].0.contains("⌘T"), "{:?}", rows(&k)[1]);
     }
 }

@@ -154,7 +154,8 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
             arg: None,
         });
     }
-    let end = Instant::now() + if block_action { soak.min(Duration::from_secs(5)) } else { soak };
+    let no_pane = plugin.manifest.kind == Kind::Command;
+    let end = Instant::now() + if block_action || no_pane { soak.min(Duration::from_secs(5)) } else { soak };
     let mut peak_kb = 0u64;
     let mut children: BTreeSet<String> = BTreeSet::new();
     let mut sockets: BTreeSet<String> = BTreeSet::new();
@@ -232,6 +233,8 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         } else {
             r.add("block_action", Status::Fail, "no render with target \"block\" after invoke", vec![Problem { path: "$".into(), error: "no block result".into(), hint: r#"answer invoke with {"type":"render","target":"block","view":{…}}"#.into() }]);
         }
+    } else if no_pane {
+        r.add("soak", Status::Pass, "no pane: nothing to render", vec![]);
     } else if let Some((code, ran)) = exited {
         let kind = if plugin.manifest.restart == crate::manifest::Restart::Never { Status::Fail } else { Status::Warn };
         r.add("soak", kind, format!("exited after {:.1}s with {code:?} (a widget should keep running). stderr:\n{dying_logs}", ran.as_secs_f64()), vec![]);
@@ -278,7 +281,72 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
     } else {
         r.add("memory", Status::Pass, format!("peak {mb:.0} MB RSS"), vec![]);
     }
+    if !plugin.manifest.palette.is_empty() {
+        check_palette(&plugin, &init, &mut r);
+    }
     r.finish()
+}
+
+/// Palette entries: each is invoked on a fresh process. A label ending in "…" must be
+/// answered with `choices`; the others must not produce invalid messages.
+fn check_palette(plugin: &Plugin, init: &HostMsg, r: &mut Report) {
+    let Ok(inst) = Instance::spawn(plugin, init) else {
+        r.add("palette", Status::Fail, "cannot start the plugin for the palette check", vec![]);
+        return;
+    };
+    let mut problems = vec![];
+    let mut hello = false;
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until && !hello {
+        match inst.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::Hello) => hello = true,
+            Ok(Event::Exited { .. }) => break,
+            _ => {}
+        }
+    }
+    if !hello {
+        r.add("palette", Status::Fail, "no hello when started for a palette entry", vec![]);
+        inst.stop();
+        return;
+    }
+    for (i, e) in plugin.manifest.palette.iter().enumerate() {
+        inst.send(&HostMsg::Invoke { action: e.id.clone(), block: None, arg: None });
+        let wants_choices = e.label.trim_end().ends_with('…');
+        let mut got_choices = false;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && !(wants_choices && got_choices) {
+            match inst.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(Event::Choices(items)) => {
+                    got_choices = true;
+                    if items.is_empty() {
+                        problems.push(Problem { path: format!("palette[{i}]"), error: "`choices` had no items".into(), hint: r#"send {"type":"choices","items":[{"label":"…"}]}"#.into() });
+                    }
+                    // Picking one: the same process gets the value back.
+                    if let Some(c) = items.first() {
+                        inst.send(&HostMsg::Invoke { action: e.id.clone(), block: None, arg: Some(c.value.clone().unwrap_or_else(|| c.label.clone())) });
+                    }
+                }
+                Ok(Event::Invalid { problems: ps, line }) => {
+                    problems.extend(ps.into_iter().map(|p| Problem { path: p.path, error: format!("{} (in: {line})", p.error), hint: p.hint }));
+                }
+                Ok(Event::Exited { .. }) => break,
+                _ => {}
+            }
+        }
+        if wants_choices && !got_choices {
+            problems.push(Problem {
+                path: format!("palette[{i}]"),
+                error: format!("\"{}\" ends in \"…\" but no `choices` message came within 3 s of invoke", e.label),
+                hint: r#"answer invoke (no arg) with {"type":"choices","items":[{"label":"…","value":"…"}]}, or drop the "…" from the label"#.into(),
+            });
+        }
+    }
+    inst.stop();
+    if problems.is_empty() {
+        r.add("palette", Status::Pass, format!("{} entr{} answered", plugin.manifest.palette.len(), if plugin.manifest.palette.len() == 1 { "y" } else { "ies" }), vec![]);
+    } else {
+        r.add("palette", Status::Fail, format!("{} palette problem(s)", problems.len()), problems);
+    }
 }
 
 fn base(s: &str) -> &str {

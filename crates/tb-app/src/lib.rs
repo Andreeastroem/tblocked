@@ -9,7 +9,10 @@ pub mod blocks;
 pub mod field;
 pub mod geom;
 pub mod input;
+pub mod invoke;
+pub mod manager;
 pub mod keyhelp;
+pub mod palette;
 pub mod keys;
 pub mod session;
 pub mod tablesort;
@@ -111,6 +114,8 @@ pub enum Overlay {
     SearchAll(AllSearch),
     /// The keybindings list.
     Keys,
+    /// The command palette.
+    Palette(palette::Palette),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,8 +163,14 @@ pub struct App {
     pub widgets: HashMap<PaneId, WidgetPane>,
     /// Installed widget plugins (rail and palette).
     pub plugin_widgets: Vec<tb_plugin::manifest::Plugin>,
+    /// Plugins with palette entries (any kind), for the palette.
+    pub palette_plugins: Vec<tb_plugin::manifest::Plugin>,
+    invocations: Vec<invoke::Invocation>,
+    inv_seq: u64,
     collector: tb_widgets::Collector,
     kind_due: HashMap<tb_widgets::Kind, Instant>,
+    check_tx: std::sync::mpsc::Sender<(String, Vec<(tb_plugin::Tone, String)>)>,
+    check_rx: Receiver<(String, Vec<(tb_plugin::Tone, String)>)>,
     git_tx: std::sync::mpsc::Sender<tb_widgets::GitInfo>,
     git_rx: Receiver<tb_widgets::GitInfo>,
     git_busy: bool,
@@ -286,6 +297,7 @@ impl App {
 
         let wake_for_worker = wake.clone();
         let (git_tx, git_rx) = std::sync::mpsc::channel();
+        let (check_tx, check_rx) = std::sync::mpsc::channel();
         let plugins_flag = Arc::new(AtomicBool::new(false));
         let plugin_watcher = {
             let (flag, wake) = (plugins_flag.clone(), wake.clone());
@@ -304,9 +316,14 @@ impl App {
             panes: HashMap::new(),
             widgets: HashMap::new(),
             plugin_widgets: Vec::new(),
+            palette_plugins: Vec::new(),
+            invocations: Vec::new(),
+            inv_seq: 0,
             collector: tb_widgets::Collector::new(),
             kind_due: HashMap::new(),
             git_tx,
+            check_tx,
+            check_rx,
             git_rx,
             git_busy: false,
             last_terminal: 0,
@@ -370,6 +387,7 @@ impl App {
                 match (leaf.kind.as_str(), leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name), leaf.plugin.as_deref()) {
                     ("widget", Some(k), _) => return self.make_widget(Source::Builtin(k)),
                     ("plugin", _, Some(n)) => return self.make_widget(Source::Plugin(n.to_string())),
+                    ("manager", ..) => return self.make_widget(Source::Manager),
                     _ => {}
                 }
                 let cwd = leaf.cwd.as_deref().map(|c| session::expand(c, &self.home)).filter(|p| p.is_dir());
@@ -704,6 +722,8 @@ impl App {
                 let id = self.focused_id();
                 self.toggle_magnify(id);
             }
+            Action::Palette => return self.toggle_palette(),
+            Action::PluginManager => self.open_manager(None),
             Action::Keys => {
                 self.overlay = match &self.overlay {
                     Some(Overlay::Keys) => None,
@@ -1108,6 +1128,9 @@ impl App {
         if let Some(r) = self.all_key(&key, text.as_deref(), &mods) {
             return r;
         }
+        if let Some(r) = self.palette_key(&key, text.as_deref(), &mods) {
+            return r;
+        }
         if let Some(r) = self.drawer_key(&key, &mods) {
             return r;
         }
@@ -1190,6 +1213,11 @@ impl App {
                 return true;
             }
             None => {}
+        }
+        if matches!(self.overlay, Some(Overlay::Palette(_)))
+            && let Some((_, Hit::Pal(i))) = self.geometry.hit(pos.0, pos.1)
+        {
+            return self.palette_hover(i);
         }
         // The hovered block shows its buttons.
         let hover = match self.geometry.hit(pos.0, pos.1) {
@@ -1315,7 +1343,12 @@ impl App {
                 true
             }
             Hit::Theme(h) => self.theme_hit(h, rect),
-            Hit::Drawer | Hit::Keys => true,
+            Hit::Pal(i) => self.palette_run(i),
+            Hit::PalBackdrop => {
+                self.overlay = None;
+                true
+            }
+            Hit::Drawer | Hit::Keys | Hit::PalPanel => true,
             Hit::KeysBackdrop => {
                 self.overlay = None;
                 true
@@ -1486,6 +1519,7 @@ impl App {
                         match &w.source {
                             Source::Builtin(k) => LeafSpec { kind: "widget".into(), widget: Some(k.name().into()), ..Default::default() },
                             Source::Plugin(n) => LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() },
+                            Source::Manager => LeafSpec { kind: "manager".into(), ..Default::default() },
                         }
                     } else { LeafSpec {
                         kind: "terminal".into(),

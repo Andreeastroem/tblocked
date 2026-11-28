@@ -13,6 +13,8 @@ mod list;
 mod paint;
 mod pane;
 mod keys;
+mod manager;
+mod palette;
 mod viewdraw;
 
 use std::time::Instant;
@@ -177,7 +179,8 @@ fn rail_top(app: &App) -> Vec<(Action, String, String)> {
 const COLLAPSE_BELOW: f32 = 6.0;
 /// Extra space (points) above the first plugin button, where the divider is drawn.
 const RAIL_DIVIDER: f32 = 10.0;
-const RAIL_BOTTOM: &[(Action, &str, &str)] = &[(Action::Keys, "?", "keys"), (Action::ThemeDrawer, "◐", "theme")];
+const RAIL_BOTTOM: &[(Action, &str, &str)] =
+    &[(Action::PluginManager, "⬡", "manage"), (Action::Keys, "?", "keys"), (Action::ThemeDrawer, "◐", "theme")];
 
 fn grid_for(body: Rect, cell: CellMetrics) -> GridSize {
     let cols = ((body.w / cell.width).floor() as u16).max(4);
@@ -370,6 +373,9 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
         let l = keys::layout(app, g.workspace, w);
         keys::hits(&l, window, &mut g.hits);
     }
+    if let Some(l) = palette::layout(app, g.workspace, w) {
+        palette::hits(&l, window, &mut g.hits);
+    }
     if let Some(Overlay::SearchAll(st)) = &app.overlay {
         let l = all::layout(st, g.workspace, w);
         all::hits(&l, window, &mut g.hits);
@@ -421,15 +427,24 @@ fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32) 
     let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0) };
     let t = Tones::new(app);
     let ctx = viewdraw::ViewCtx { t: &t, cell: w.cell, small: w.small, scale: w.scale, pointer: (-1.0, -1.0) };
-    let out = viewdraw::draw(&wp.display_view(), pg.body, wp.scroll, &ctx);
-    let clip = pg.body;
-    let hits = out
+    // The plugin manager draws its list and tabs around the view.
+    let mg = (wp.source == tb_app::Source::Manager).then(|| manager::geom(pg.body, &wp.mgr.items, w));
+    let area = mg.as_ref().map_or(pg.body, |g| g.content);
+    let out = viewdraw::draw(&wp.display_view(), area, wp.scroll, &ctx);
+    let clip = area;
+    let mut hits: Vec<(Rect, Hit)> = out
         .hits
         .into_iter()
         .filter(|(r, _)| r.y + r.h > clip.y && r.y < clip.y + clip.h)
         .map(|(r, id)| (r, Hit::Widget(pg.id, id)))
         .collect();
-    (hits, out.height)
+    let mut height = out.height;
+    if let Some(g) = &mg {
+        hits.extend(manager::hit_ids(g, &wp.mgr.items).into_iter().map(|(r, id)| (r, Hit::Widget(pg.id, id))));
+        // The scroll range counts the whole body, chrome included.
+        height += pg.body.h - g.content.h;
+    }
+    (hits, height)
 }
 
 fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
@@ -628,6 +643,17 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         scene.layers.extend(drawer::draw(app, ed, r, &t, cell, small, s));
     }
 
+    // ---- command palette ----
+    {
+        let win = Window { width: g.window.w, height: g.window.h, scale: s, cell, small };
+        if let Some(l) = palette::layout(app, g.workspace, &win) {
+            if scene.blur.is_none() {
+                scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+            }
+            scene.layers.extend(palette::draw(app, &l, &t, &win));
+        }
+    }
+
     // ---- keybindings ----
     if let Some(Overlay::Keys) = &app.overlay {
         let win = Window { width: g.window.w, height: g.window.h, scale: s, cell, small };
@@ -812,8 +838,16 @@ fn draw_pane_with_chrome(
     }
     if let Some(wp) = widget {
         let vctx = viewdraw::ViewCtx { t, cell, small, scale: s, pointer: app.pointer };
-        let v = viewdraw::draw(&wp.display_view(), pg.body, wp.scroll, &vctx);
         let mut layers = vec![head];
+        let area = if wp.source == tb_app::Source::Manager {
+            let win = Window { width: 0.0, height: 0.0, scale: s, cell, small };
+            let g = manager::geom(pg.body, &wp.mgr.items, &win);
+            layers.push(manager::draw_chrome(&g, &wp.mgr.items, wp.mgr.sel.as_deref(), wp.mgr.tab, app.pointer, t, small, s));
+            g.content
+        } else {
+            pg.body
+        };
+        let v = viewdraw::draw(&wp.display_view(), area, wp.scroll, &vctx);
         layers.extend(v.layers);
         return pane::PaneOut { layers, max_scroll: wp.max_scroll, screen_origin: None };
     }

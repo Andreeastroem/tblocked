@@ -74,6 +74,18 @@ pub enum Level {
     Error,
 }
 
+/// One choice of a two-step palette entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub label: String,
+    /// Sent back as `invoke.arg` when picked (default: the label).
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
 /// Plugin → host. (`render.view` is validated node by node; see `view::validate`.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -90,6 +102,8 @@ pub enum PluginMsg {
     /// Needs `permissions.open_url = true`.
     OpenUrl { url: String },
     Log { level: Level, msg: String },
+    /// The answer to `invoke` without `arg` for a palette entry whose label ends in "…".
+    Choices { items: Vec<Choice> },
 }
 
 impl PluginMsg {
@@ -101,6 +115,7 @@ impl PluginMsg {
             PluginMsg::Run { .. } => "run",
             PluginMsg::OpenUrl { .. } => "open_url",
             PluginMsg::Log { .. } => "log",
+            PluginMsg::Choices { .. } => "choices",
         }
     }
 }
@@ -138,7 +153,7 @@ pub fn parse_line(line: &str) -> Result<PluginMsg, Vec<crate::view::Problem>> {
         vec![Problem {
             path,
             error: msg,
-            hint: "message types: hello, render, notify, run, open_url, log (see `tblocked plugin schema`)".into(),
+            hint: "message types: hello, render, notify, run, open_url, log, choices (see `tblocked plugin schema`)".into(),
         }]
     })
 }

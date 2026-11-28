@@ -528,3 +528,154 @@ fn keys_typed_while_a_command_runs_are_queued_not_sent_to_it() {
     let sleep = t.session.blocks.iter().find(|b| b.command == "sleep 1").unwrap();
     assert_eq!(sleep.out.len(), 0, "nothing was echoed into the sleep block");
 }
+
+fn palette_type(a: &mut App, s: &str) {
+    for c in s.chars() {
+        let t = c.to_string();
+        let k = if c == ' ' { Key::Space } else { Key::Char(t.clone()) };
+        a.handle(InputEvent::Key { key: k, text: Some(t), mods: Mods::default() });
+    }
+    relayout(a);
+}
+
+#[test]
+fn the_palette_runs_commands_and_has_two_step_entries() {
+    let mut a = app(None, None);
+    key(&mut a, Key::Char("p".into()), Mods { cmd: true, shift: true, ..Mods::default() });
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::Palette(_))), "⌘⇧P opens it");
+    // Ranked fuzzy: "sr" finds "Split right" first; ↩ runs it.
+    palette_type(&mut a, "sr");
+    assert_eq!(a.palette_list()[0].label, "Split right");
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.overlay.is_none());
+    assert_eq!(a.tab().tree.leaves().len(), 2);
+    // Two-step: "Open widget…" → a list of widgets; Esc goes back one step, then closes.
+    key(&mut a, Key::Char("p".into()), Mods { cmd: true, shift: true, ..Mods::default() });
+    palette_type(&mut a, "open widget");
+    key(&mut a, Key::Enter, Mods::default());
+    let stage = a.palette_list();
+    assert!(stage.iter().any(|i| i.label.contains("Clock")), "{stage:?}");
+    palette_type(&mut a, "clock");
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.overlay.is_none());
+    assert_eq!(a.widgets.len(), 1);
+    key(&mut a, Key::Char("p".into()), Mods { cmd: true, shift: true, ..Mods::default() });
+    palette_type(&mut a, "go to");
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.palette_list().iter().all(|i| i.label.starts_with(char::is_numeric)));
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::Palette(_))), "Esc goes back a step first");
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(a.overlay.is_none());
+}
+
+#[test]
+fn plugin_palette_entries_start_the_plugin_only_when_used_and_two_step_entries_ask_for_choices() {
+    let dir = tmp("pluginpal");
+    let p = dir.join("demo-actions");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        r#"name = "demo-actions"
+version = "0.1.0"
+kind = "command"
+command = ["python3", "main.py"]
+protocol = 1
+
+[[palette]]
+id = "ping"
+label = "Demo: ping"
+
+[[palette]]
+id = "pick"
+label = "Demo: choose…"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("main.py"),
+        r#"import json, sys
+def send(m): print(json.dumps(m), flush=True)
+sys.stdin.readline()
+send({"type": "hello", "protocol": 1})
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("type") != "invoke":
+        continue
+    if m["action"] == "ping":
+        send({"type": "notify", "text": "pong"})
+    elif m["action"] == "pick" and m.get("arg") is None:
+        send({"type": "choices", "items": [{"label": "alpha", "hint": "first"}, {"label": "beta", "value": "b2"}]})
+    elif m["action"] == "pick":
+        send({"type": "notify", "text": "picked " + m["arg"]})
+"#,
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    let pal = |a: &mut App| key(a, Key::Char("p".into()), Mods { cmd: true, shift: true, ..Mods::default() });
+    // The entries are in the palette, tagged with their plugin when filtering.
+    pal(&mut a);
+    palette_type(&mut a, "demo");
+    let list = a.palette_list();
+    assert!(list.iter().any(|i| i.label == "Demo: ping" && i.src == "demo-actions"), "{list:?}");
+    // A one-step entry: starts the process, which answers with a toast.
+    palette_type(&mut a, ": ping");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "pong", |a| a.toasts.iter().any(|t| t.text == "demo-actions: pong"));
+    // A two-step entry: choices come from the plugin; the pick goes back as `arg`.
+    pal(&mut a);
+    palette_type(&mut a, "choose");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "choices", |a| a.palette_list().len() == 2);
+    assert_eq!(a.palette_list()[0].label, "alpha");
+    key(&mut a, Key::Down, Mods::default());
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "picked b2", |a| a.toasts.iter().any(|t| t.text == "demo-actions: picked b2"));
+}
+
+#[test]
+fn the_plugin_manager_lists_plugins_shows_their_traffic_and_can_disable_them() {
+    let dir = tmp("manager");
+    let p = dir.join("w1");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        "name = \"w1\"\nversion = \"0.2.0\"\nkind = \"widget\"\ncommand = [\"python3\", \"main.py\"]\nprotocol = 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("main.py"),
+        "import json, sys\nsys.stdin.readline()\nprint(json.dumps({'type':'hello','protocol':1}), flush=True)\nprint(json.dumps({'type':'render','view':{'type':'text','value':'hi from w1'}}), flush=True)\nfor l in sys.stdin: pass\n",
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    a.dispatch(Action::PluginWidget(0));
+    wait(&mut a, "the plugin renders", |a| a.widgets.values().any(|w| w.view.text().contains("hi from w1")));
+    a.dispatch(Action::PluginManager);
+    relayout(&mut a);
+    let mgr = *a.widgets.iter().find(|(_, w)| w.source == tb_app::Source::Manager).unwrap().0;
+    let items = |a: &App| a.widgets[&mgr].mgr.items.clone();
+    assert!(items(&a).iter().any(|i| i.name == "w1" && i.dot == tb_app::manager::Dot::Ok), "{:?}", items(&a));
+    // Overview shows its facts and permissions.
+    let text = |a: &App| a.widgets[&mgr].view.text();
+    assert!(text(&a).contains("v0.2.0") && text(&a).contains("python3 main.py"), "{}", text(&a));
+    // Protocol tab: the live log has the init we sent and the hello it answered.
+    a.widget_click(mgr, "__mgr_tab:protocol");
+    assert!(text(&a).contains("\"type\":\"init\"") && text(&a).contains("hello"), "{}", text(&a));
+    // Source tab: the file next to plugin.toml.
+    a.widget_click(mgr, "__mgr_tab:source");
+    assert!(text(&a).contains("main.py") && text(&a).contains("readline"), "{}", text(&a));
+    // Disable: a marker file, and it leaves the rail and palette lists.
+    a.widget_click(mgr, "__mgr_tab:overview");
+    a.widget_click(mgr, "__mgr_act:toggle");
+    assert!(p.join(".disabled").exists());
+    assert!(a.plugin_widgets.is_empty());
+    assert!(items(&a).iter().any(|i| i.name == "w1" && i.sub.contains("disabled")));
+    a.widget_click(mgr, "__mgr_act:toggle");
+    assert!(!p.join(".disabled").exists());
+    assert_eq!(a.plugin_widgets.len(), 1);
+}
