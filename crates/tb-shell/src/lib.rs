@@ -14,6 +14,46 @@ const INTEGRATION: &str = include_str!("../zsh/tblocked.zsh");
 
 /// The private key sequence bound to the `_tb_submit` widget (§6.4).
 pub const SUBMIT_KEY: &[u8] = b"\x1b[6973~";
+/// The private key sequence bound to the `_tb_complete` widget (§8).
+pub const COMPLETE_KEY: &[u8] = b"\x1b[6974~";
+
+/// One candidate from zsh's completion system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCandidate {
+    /// The text to insert (already quoted for the shell).
+    pub insert: String,
+    /// What zsh would display (e.g. `commit  -- record changes`), if it differs.
+    pub display: Option<String>,
+    /// The suffix zsh would add after it (`None` = the default space).
+    pub suffix: Option<String>,
+}
+
+/// zsh's answer to a completion request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCompletion {
+    pub seq: u64,
+    /// A prefix of the word zsh keeps (`--file=`): candidates replace what follows it.
+    pub ignored_prefix: String,
+    pub candidates: Vec<ShellCandidate>,
+}
+
+pub fn parse_completion(text: &str) -> Option<ShellCompletion> {
+    let mut lines = text.split('\n');
+    let seq = lines.next()?.trim().parse().ok()?;
+    let ignored_prefix = lines.next().unwrap_or("").to_string();
+    let mut candidates: Vec<ShellCandidate> = Vec::new();
+    for l in lines {
+        let mut f = l.split('\t');
+        let insert = f.next().unwrap_or("");
+        if insert.is_empty() || candidates.iter().any(|c| c.insert == insert) {
+            continue;
+        }
+        let display = f.next().filter(|d| !d.is_empty() && *d != insert).map(str::to_string);
+        let suffix = f.next().and_then(|s| s.strip_prefix("S:")).map(str::to_string);
+        candidates.push(ShellCandidate { insert: insert.to_string(), display, suffix });
+    }
+    Some(ShellCompletion { seq, ignored_prefix, candidates })
+}
 
 /// `~/Library/Application Support/tblocked`.
 pub fn support_dir() -> Option<PathBuf> {
@@ -44,7 +84,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// A pane's private directory, `$TMPDIR/tblocked-$UID/<pid>-<pane>` (mode 0700): the
+/// A pane's private directory, `$TMPDIR/tblocked-$UID/<pid>-<pane>-<n>` (mode 0700): the
 /// command file for submits and the names file from the integration. Removed on drop.
 pub struct Runtime {
     dir: PathBuf,
@@ -58,7 +98,10 @@ impl Runtime {
         b.recursive(true).mode(0o700);
         b.create(&root)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        let dir = root.join(format!("{}-{pane}", std::process::id()));
+        // Unique per Runtime, even when several apps share a process (tests).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = root.join(format!("{}-{pane}-{n}", std::process::id()));
         b.create(&dir)?;
         Ok(Runtime { dir })
     }
@@ -70,6 +113,16 @@ impl Runtime {
     /// Write the command for the next submit (atomically).
     pub fn write_command(&self, command: &str) -> io::Result<()> {
         write_atomic(&self.dir.join("cmd"), command.as_bytes())
+    }
+
+    /// Ask for completions: the buffer and the caret (in characters, zsh's CURSOR).
+    pub fn write_completion_request(&self, seq: u64, buffer: &str, caret_chars: usize) -> io::Result<()> {
+        write_atomic(&self.dir.join("cmp"), format!("{seq}\n{caret_chars}\n{buffer}").as_bytes())
+    }
+
+    /// The answer to the last completion request.
+    pub fn read_completion(&self) -> Option<ShellCompletion> {
+        parse_completion(&fs::read_to_string(self.dir.join("cmpout")).ok()?)
     }
 
     /// Alias, function, builtin and reserved-word names written by the integration.
@@ -110,6 +163,8 @@ pub enum Message {
     HistFile(PathBuf),
     /// zsh asked for a continuation line: the submitted command was incomplete.
     Continuation,
+    /// Completion candidates for request `seq` are ready.
+    Completion(u64),
     Unknown(String),
 }
 
@@ -121,6 +176,10 @@ pub fn parse_message(s: &str) -> Message {
         "names" => Message::Names,
         "histfile" => Message::HistFile(PathBuf::from(rest)),
         "cont" => Message::Continuation,
+        "cmp" => match rest.parse() {
+            Ok(seq) => Message::Completion(seq),
+            Err(_) => Message::Unknown(s.to_string()),
+        },
         _ => Message::Unknown(s.to_string()),
     }
 }
@@ -201,5 +260,17 @@ mod tests {
         assert_eq!(parse_message("path;/bin:/usr/bin"), Message::Path("/bin:/usr/bin".into()));
         assert_eq!(parse_message("cont"), Message::Continuation);
         assert_eq!(parse_message("names"), Message::Names);
+        assert_eq!(parse_message("cmp;7"), Message::Completion(7));
+    }
+
+    #[test]
+    fn completion_answers() {
+        let c = parse_completion("7\n--file=\nmain\tmain  -- default branch\t\nsrc/\t\tS:/\nmain\t\t\n").unwrap();
+        assert_eq!(c.seq, 7);
+        assert_eq!(c.ignored_prefix, "--file=");
+        assert_eq!(c.candidates.len(), 2, "duplicates dropped");
+        assert_eq!(c.candidates[0].display.as_deref(), Some("main  -- default branch"));
+        assert_eq!(c.candidates[0].suffix, None);
+        assert_eq!(c.candidates[1].suffix.as_deref(), Some("/"));
     }
 }

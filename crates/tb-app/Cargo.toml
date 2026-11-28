@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 tb-platform.workspace = true
 tb-io.workspace = true
 tb-term.workspace = true

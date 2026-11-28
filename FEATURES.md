@@ -79,7 +79,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
   - Tab with no ghost suggestion completes locally: one match is inserted; several insert their common prefix and open a small menu above the input (Tab / ⇧Tab or ↑↓ move, ↩ picks without running, Esc closes).
   - ↩ on an empty input does nothing (no empty block).
   - An **incomplete command** (open quote, `for` without `done`) is not left hanging in the shell: it comes back into the editor with a notice, so you finish it with ⇧↩ and run it again.
-  - ⌘↑ / ⌘↓ stay unbound until block selection lands (§3).
+  - ⌘↑ / ⌘↓ stay unbound until block selection lands (§3). *(Bound in Phase 3.)*
 
 ## 6. Widgets (demos 02, 03)
 - ✅ Widgets are panes.
@@ -318,4 +318,22 @@ Built on branch `phase-2` (2026-11-28). These were Claude's calls where the spec
 11. ✅ **Tab titles (v1):** the focused pane's title (set by the program) or its directory name; ~ for home. Pane headers show the number, `›_`, the title (default `zsh`) and the cwd. ⏸ Later: naming tabs yourself.
 12. ✅ **Session file:** `~/Library/Application Support/tblocked/session.toml`, written on quit and 2 s after a layout or cwd change. `--no-session` skips it.
 13. ✅ **Window opacity** (asked for after Phase 2; confirmed 2026-11-28): `opacity` in `[theme.background]` (0–1, default 1), the "window" slider in the theme drawer. Below 1 the desktop and other apps show through the pane area only: the background between panes, and the panes in proportion to their tint (a pane at 55% tint over a 50% window ends up about 78% opaque). The title bar and rail stay opaque. Text stays fully opaque. Presets don't change it. What's behind the window is not blurred (that would need the macOS window-server blur); the drawer and magnify backdrop still blur what's inside the window.
+
+## 16. Choices made while building Phase 3
+Built on branch `phase-3` (2026-11-28): sticky headers, folding and auto-fold, block selection and block buttons, search with filters and the header chip, search all panes, line filters, scrollbar markers, links that open vim, zsh argument completion, and the scrollback cap over all panes. New `[keys]` action names (§15.2): `search search_all find_next find_prev fold_block auto_fold filter_lines select_prev_block select_next_block`. These were Claude's calls where the spec or demo left room; the user accepted all of them on 2026-11-28.
+1. ✅ **Which match first:** typing a search jumps to the **newest** match (the bottom of the pane), and ↩ / ⌘G go on from there (wrapping). The demo jumps to the oldest.
+2. ✅ **⌘G with the bar closed** opens it with the last query instead of moving.
+3. ✅ **Directory filter:** a button that cycles through the directories of the pane's blocks (`dir: any ▸` → each cwd → any), not a dropdown.
+4. ✅ **Narrow panes:** below about 380 pt wide, the header drops `fold:auto`, ⌕ and ⌕⌕ (their keys still work) instead of folding them into a "⋯" menu.
+5. ✅ **Block buttons** (filter lines · fold · copy · copy cmd · re-run) show on the hovered block, the selected block and the pinned header. "copy cmd" is new; "copy" copies the output.
+6. ✅ **Clicking a block header selects the block**; double-clicking it folds (hides) its output. Clicking the pinned header jumps to the block's start and selects it.
+7. ✅ **With a block selected, any other key** (a letter, Tab…) goes back to the input and is typed there.
+8. ✅ **Line filter:** the query is a regex (plain text works too) and ignores case. It works on finished blocks only ("wait for the command to finish" otherwise). Esc closes the strip even when the input has the keys, because it is the topmost layer (§14.1).
+9. ✅ **Links:** `http(s)://…` opens in the default browser. `path:line[:col]` needs a line number; the path is resolved against the block's directory, and a missing file shows a toast. It opens in the pane only while the shell is at the prompt (otherwise a "busy" toast), with `editor` from config: vim gets `"+call cursor(l, c)"`, other editors `+line`. Re-run follows the same "only at the prompt" rule.
+10. ✅ **Search all panes:** each pane lists its first 4 matching lines plus "N more"; choosing a line opens that pane's search on it and **clears that pane's block filters** so the match is visible.
+11. ✅ **⌘F over a full-screen app** shows "N on screen" as its count.
+12. ✅ **Clicking the marker strip** scrolls to that point of the list (ticks mark block starts, failed blocks in red, and matches).
+13. ✅ **zsh completion:** Tab in an argument position shows local results at once and asks zsh in parallel; zsh's candidates merge in if nothing was typed since. The answer may take up to **1 s** (ARCHITECTURE §8 said 300 ms; the first Tab for a command like `git` makes zsh load its completion function). Descriptions from zsh (`commit -- record changes`) show in the menu.
+14. ✅ **Scrollback cap over all panes (64 MB):** when the total is over, the oldest finished block in any pane is dropped first.
+15. ✅ **Not in this phase:** decoration counts in block headers ("1 error") come with plugin manifests (Phase 4); ⌘F in plugin and widget panes comes with those panes (Phase 4); mouse text selection in blocks is not in the spec yet.
 

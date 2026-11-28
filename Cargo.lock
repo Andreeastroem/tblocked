@@ -1666,6 +1666,8 @@ dependencies = [
  "tb-shell",
  "tb-term",
  "toml",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1746,6 +1748,7 @@ version = "0.0.1"
 dependencies = [
  "alacritty_terminal",
  "log",
+ "regex-automata",
  "unicode-width",
 ]
 

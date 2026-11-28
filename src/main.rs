@@ -18,6 +18,9 @@
 //!   --action <name>     dispatch an action at startup (names as in `[keys]`, e.g.
 //!                       split_right, magnify, theme_drawer); repeat, run in order before
 //!                       the --run commands, which go to the pane focused afterwards
+//!   --then <name>       dispatch an action once the --run commands are done and the shell
+//!                       is idle (before --type), e.g. search, select_prev_block,
+//!                       filter_lines; repeat, run in order
 
 mod png;
 
@@ -48,6 +51,7 @@ struct Args {
     config: Option<std::path::PathBuf>,
     no_session: bool,
     actions: Vec<tb_app::Action>,
+    then: Vec<tb_app::Action>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -65,13 +69,17 @@ fn parse_args() -> Result<Args, String> {
             "--snapshot" => args.snapshot = Some(it.next().ok_or("--snapshot needs a path")?.into()),
             "--config" => args.config = Some(it.next().ok_or("--config needs a path")?.into()),
             "--no-session" => args.no_session = true,
+            "--then" => {
+                let name = it.next().ok_or("--then needs a name")?;
+                args.then.push(tb_app::Action::parse(&name).ok_or(format!("unknown action: {name}"))?);
+            }
             "--action" => {
                 let name = it.next().ok_or("--action needs a name")?;
                 args.actions.push(tb_app::Action::parse(&name).ok_or(format!("unknown action: {name}"))?);
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tblocked [--config <path>] [--no-session] [--action <name>]… [--run <cmd>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
+                    "usage: tblocked [--config <path>] [--no-session] [--action <name>]… [--run <cmd>]… [--then <name>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
                 );
                 std::process::exit(0);
             }
@@ -82,7 +90,8 @@ fn parse_args() -> Result<Args, String> {
         || args.typed.is_some()
         || args.exit_after.is_some()
         || args.snapshot.is_some()
-        || !args.actions.is_empty();
+        || !args.actions.is_empty()
+        || !args.then.is_empty();
     args.no_session |= measuring;
     Ok(args)
 }
@@ -455,6 +464,14 @@ impl ApplicationHandler<Wake> for Main {
         self.wake_pending.store(false, Ordering::Release);
         let Some(r) = &mut self.running else { return };
         let mut dirty = r.app.poll();
+        if r.app.focused_pane().idle_at_prompt() && !self.args.then.is_empty() {
+            for a in std::mem::take(&mut self.args.then) {
+                // Each action sees the layout the previous one left (scroll targets, hits).
+                r.app.dispatch(a);
+                r.relayout();
+            }
+            dirty = true;
+        }
         if r.app.focused_pane().idle_at_prompt()
             && let Some(text) = self.args.typed.take()
         {

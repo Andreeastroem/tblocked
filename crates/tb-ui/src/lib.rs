@@ -5,7 +5,12 @@
 //! headers, magnify (with a blurred, dimmed backdrop), the theme drawer and toasts. Pane
 //! content is in [`pane`], the drawer in [`drawer`].
 
+mod all;
 mod drawer;
+mod find;
+mod input;
+mod list;
+mod paint;
 mod pane;
 
 use std::time::Instant;
@@ -156,7 +161,7 @@ fn grid_for(body: Rect, cell: CellMetrics) -> GridSize {
     GridSize { cols, rows, cell_w: cell.width as u16, cell_h: cell.height as u16 }
 }
 
-fn pane_parts(rect: Rect, s: f32) -> (Rect, Rect, Vec<(PaneButton, Rect)>) {
+fn pane_parts(rect: Rect, s: f32, small: CellMetrics) -> (Rect, Rect, Vec<(PaneButton, Rect)>) {
     let header = Rect::new(rect.x, rect.y, rect.w, (HEADER * s).round());
     let content = Rect::new(rect.x, header.y + header.h, rect.w, (rect.h - header.h).max(0.0));
     let body = content.inset(PADDING * s);
@@ -164,10 +169,19 @@ fn pane_parts(rect: Rect, s: f32) -> (Rect, Rect, Vec<(PaneButton, Rect)>) {
     let bh = (20.0 * s).round();
     let by = header.y + ((header.h - bh) / 2.0).round();
     let right = header.x + header.w - (6.0 * s).round();
-    let buttons = vec![
+    let mut buttons = vec![
         (PaneButton::Close, Rect::new(right - bw, by, bw, bh)),
         (PaneButton::Magnify, Rect::new(right - 2.0 * bw - 2.0 * s, by, bw, bh)),
     ];
+    // Secondary buttons only where there is room (they all have keys).
+    if rect.w >= 380.0 * s {
+        let mut x = right - 2.0 * bw - 2.0 * s;
+        let wide = (3.0 * small.width + 10.0 * s).round();
+        for (b, w) in [(PaneButton::SearchAll, wide), (PaneButton::Search, bw), (PaneButton::AutoFold, (9.0 * small.width + 10.0 * s).round())] {
+            x -= w + 2.0 * s;
+            buttons.push((b, Rect::new(x, by, w, bh)));
+        }
+    }
     (header, body, buttons)
 }
 
@@ -241,13 +255,17 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             }
             _ => (rect, rect),
         };
-        let (header, body, buttons) = pane_parts(drawn, s);
-        let (_, final_body, _) = pane_parts(final_rect, s);
-        let pg = PaneGeom { id, number: i + 1, rect: drawn, header, body, grid: grid_for(final_body, w.cell), buttons };
+        let (header, body, buttons) = pane_parts(drawn, s, w.small);
+        let (_, final_body, _) = pane_parts(final_rect, s, w.small);
+        let mut pg =
+            PaneGeom { id, number: i + 1, rect: drawn, header, body, grid: grid_for(final_body, w.cell), buttons, list: None };
+        let (content, list) = content_hits(app, &pg, w);
+        pg.list = list;
         if g.magnify.as_ref().is_some_and(|m| m.pane == id) {
-            magnified_geom = Some(pg.clone());
+            magnified_geom = Some((pg.clone(), content));
         } else {
             push_pane_hits(&mut g.hits, &pg);
+            g.hits.extend(content);
         }
         g.panes.push(pg);
     }
@@ -262,9 +280,10 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             g.hits.push((r, Hit::Gap(i)));
         }
     }
-    if let Some(pg) = magnified_geom {
+    if let Some((pg, content)) = magnified_geom {
         g.hits.push((window, Hit::MagnifyBackdrop));
         push_pane_hits(&mut g.hits, &pg);
+        g.hits.extend(content);
     }
 
     // The drawer (over everything but the rail and title bar).
@@ -280,7 +299,50 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
         }
         g.drawer = Some(r);
     }
+    if let Some(Overlay::SearchAll(st)) = &app.overlay {
+        let l = all::layout(st, g.workspace, w);
+        all::hits(&l, window, &mut g.hits);
+    }
     g
+}
+
+fn pane_ctx(app: &App, id: u64, focused: bool) -> pane::PaneCtx {
+    pane::PaneCtx {
+        id,
+        threshold: app.config.limits.fold_threshold as usize,
+        hover: app.hover.filter(|(p, _)| *p == id).map(|(_, b)| b),
+        pointer: app.pointer,
+        // Search all panes has the keys: no caret in the pane (the theme drawer doesn't).
+        focus: pane::Focus {
+            pane: focused && !matches!(app.overlay, Some(Overlay::SearchAll(_))),
+            window: app.focused,
+            blink_on: app.cursor_on(),
+        },
+    }
+}
+
+fn area_of(pg: &PaneGeom, cell: CellMetrics, small: CellMetrics, s: f32) -> pane::PaneArea {
+    let content = Rect::new(pg.rect.x, pg.header.y + pg.header.h, pg.rect.w, (pg.rect.h - pg.header.h).max(0.0));
+    pane::PaneArea { clip: content, body: pg.body, grid: pg.grid, cell, small, scale: s }
+}
+
+/// The header chip's place, given the buttons.
+fn chip_of(app: &App, pg: &PaneGeom, small: CellMetrics, s: f32) -> Option<(Rect, Rect, String)> {
+    let pane = app.panes.get(&pg.id)?;
+    let right = pg.buttons.iter().map(|(_, r)| r.x).fold(pg.header.x + pg.header.w, f32::min) - 6.0 * s;
+    find::chip_layout(pane, pg.header, right, small, s)
+}
+
+/// Hit regions inside a pane (blocks, search bar, chip) and its list geometry.
+fn content_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, Option<tb_app::ListGeom>) {
+    let Some(pane) = app.panes.get(&pg.id) else { return (Vec::new(), None) };
+    let ctx = pane_ctx(app, pg.id, app.focused_id() == pg.id);
+    let (mut hits, list) = pane::hits(pane, &area_of(pg, w.cell, w.small, w.scale), &ctx);
+    if let Some((chip, x, _)) = chip_of(app, pg, w.small, w.scale) {
+        hits.push((chip, Hit::PaneButton(pg.id, PaneButton::FilterChip)));
+        hits.push((x, Hit::PaneButton(pg.id, PaneButton::FilterChipClear)));
+    }
+    (hits, list)
 }
 
 fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
@@ -446,6 +508,16 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         scene.layers.extend(drawer::draw(app, ed, r, &t, cell, small, s));
     }
 
+    // ---- search all panes ----
+    if let Some(Overlay::SearchAll(st)) = &app.overlay {
+        let win = Window { width: g.window.w, height: g.window.h, scale: s, cell, small };
+        let l = all::layout(st, g.workspace, &win);
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        scene.layers.extend(all::draw(app, st, &l, &t, small, s));
+    }
+
     // ---- toasts (top centre of the workspace, clear of the input) ----
     if !app.toasts.is_empty() {
         let mut tl = Layer::default();
@@ -471,7 +543,7 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
 }
 
 /// Dashed rectangle outline made of small quads.
-fn dashed(layer: &mut Layer, r: Rect, color: Rgba, lw: f32, dash: f32, gap: f32) {
+pub(crate) fn dashed(layer: &mut Layer, r: Rect, color: Rgba, lw: f32, dash: f32, gap: f32) {
     if color.a <= 0.0 {
         return;
     }
@@ -535,7 +607,10 @@ fn draw_pane_with_chrome(
     );
     x = badge.x + badge.w + (8.0 * s).round();
     x = small_text(&mut head, small, x, ty, "›_", t.dim, 3.0 * small.width) + small.width;
-    let buttons_x = pg.buttons.iter().map(|(_, r)| r.x).fold(h.x + h.w, f32::min) - 6.0 * s;
+    let chip = chip_of(app, pg, small, s);
+    let buttons_x =
+        chip.as_ref().map(|c| c.0.x).unwrap_or_else(|| pg.buttons.iter().map(|(_, r)| r.x).fold(h.x + h.w, f32::min))
+            - 6.0 * s;
     let title = pane.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "zsh".into());
     x = small_text(&mut head, small, x, ty, &title, if focused { t.fg } else { t.dim }, buttons_x - x);
     if let Some(cwd) = &pane.cwd {
@@ -549,19 +624,29 @@ fn draw_pane_with_chrome(
         if hovered {
             head.quads.push(Quad::rounded(*r, t.hover, 4.0 * s));
         }
-        let icon = match (b, magnified) {
-            (PaneButton::Magnify, false) => "⤢",
-            (PaneButton::Magnify, true) => "⤡",
-            (PaneButton::Close, _) => "✕",
+        let auto = pane.ui.auto_fold;
+        let searching = pane.ui.search.open;
+        let (icon, on) = match (b, magnified) {
+            (PaneButton::Magnify, false) => ("⤢", false),
+            (PaneButton::Magnify, true) => ("⤡", false),
+            (PaneButton::Close, _) => ("✕", false),
+            (PaneButton::AutoFold, _) => (if auto { "fold:auto" } else { "fold:off" }, auto),
+            (PaneButton::Search, _) => ("⌕", searching),
+            (PaneButton::SearchAll, _) => ("⌕⌕", matches!(app.overlay, Some(Overlay::SearchAll(_)))),
+            _ => continue,
         };
-        let ix = r.x + ((r.w - small.width) / 2.0).round();
-        small_text(&mut head, small, ix, ty, icon, if hovered { t.fg } else { t.dim }, small.width * 2.0);
+        let iw = width(icon) as f32 * small.width;
+        let ix = r.x + ((r.w - iw) / 2.0).round();
+        let color = if on { t.accent } else if hovered { t.fg } else { t.dim };
+        small_text(&mut head, small, ix, ty, icon, color, r.w);
+    }
+    if let Some(c) = &chip {
+        find::draw_chip(&mut head, c, app.pointer, small, s, t);
     }
 
-    let content = Rect::new(pg.rect.x, h.y + h.h, pg.rect.w, (pg.rect.h - h.h).max(0.0));
-    let area = pane::PaneArea { clip: content, body: pg.body, grid: pg.grid, cell, scale: s };
-    let focus = pane::Focus { pane: focused, window: app.focused, blink_on: app.cursor_on() };
-    let mut out = pane::draw_pane(pane, &area, focus, t);
+    let area = area_of(pg, cell, small, s);
+    let ctx = pane_ctx(app, pg.id, focused);
+    let mut out = pane::draw_pane(pane, &area, &ctx, t);
     out.layers.insert(0, head);
     out
 }
@@ -573,7 +658,7 @@ mod tests {
     #[test]
     fn pane_parts_fit_whole_cells() {
         let cell = CellMetrics { width: 16.0, height: 32.0 };
-        let (header, body, buttons) = pane_parts(Rect::new(0.0, 72.0, 1000.0, 600.0), 2.0);
+        let (header, body, buttons) = pane_parts(Rect::new(0.0, 72.0, 1000.0, 600.0), 2.0, cell);
         assert_eq!(header.h, 56.0);
         assert_eq!(body.y, 72.0 + 56.0 + 20.0);
         let g = grid_for(body, cell);

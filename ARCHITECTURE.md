@@ -559,6 +559,26 @@ Notes:
 - Blur costs nothing unless a drawer or magnify is on screen: then each damaged frame also redraws what is behind at ¼ resolution plus 1–6 small Kawase passes. The two ¼-resolution textures (~1.2 MB at this window size) are created on first use and kept.
 - Panes over the window background are **not** blurred: the background is a smooth gradient, so blurring it changes nothing visible. The theme's `blur` value drives the drawer's glass. Real blur of the desktop behind the window (macOS vibrancy) is not done.
 
+### 15.6 Phase 3 measurements (2026-11-28)
+Release build, window visible, same machine; the Phase 2 commit (6d8ebfa) was rebuilt and run alternately with Phase 3 for the throughput check.
+
+| scenario | Phase 2 | Phase 3 |
+|---|---|---|
+| idle footprint, 1 pane | 130 MB (79 MB graphics) | 131 MB (80 MB graphics) |
+| idle CPU, blinking / settled | 0.4% / 0.0% | 0.4% / 0.0% |
+| idle wakeups once settled (`top`) | 1.5–1.9/s | 0.7/s |
+| `cat` of 100 MB, warm, alternating runs | 1.45–1.46 s | 1.45–1.49 s |
+| `seq 1..1,000,000` | 1.36 s, peak 151 MB | 1.40 s, peak 155 MB |
+| 1 pane → 4 panes in 2 tabs | 130 → 131 MB | 134 → 135 MB |
+| magnify | 11 frames | 11 frames |
+| search a full pane (16 MB, 207k lines) | — | 2–12 ms on the worker |
+| line filter on a 16 MB block | — | 2 ms on the worker |
+
+Notes:
+- The first `measure.sh` run showed `cat` at 1.98 s. Alternating the two binaries showed this was the first-run cost of reading the 100 MB file, for either build: there is no regression.
+- Thread counts (8 → 10 in the panes scenario) differ by idle macOS dispatch workqueue threads, which the OS adds and removes. tblocked's own threads are unchanged: main, `tb-io`, `tb-watch`, plus `tb-worker` only during a search and up to 30 s after it.
+- New memory: per pane, the view state (a few hundred bytes) and, while a search is open, up to 100k matches (16 bytes each). Search jobs share the output (`Arc`), they don't copy it.
+
 ## 16. Phasing
 ✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.
 - **Phase 0, skeleton and baseline:**
@@ -576,7 +596,7 @@ Notes:
   - keymap + `config.toml` + hot reload;
   - theme derivation, glass, the theme editor drawer;
   - **session restore**.
-- **Phase 3, blocks power features:**
+- **Phase 3, blocks power features:** *(built on branch `phase-3`, 2026-11-28)*
   - sticky headers, folding/auto-fold;
   - search + filters + chip, search all panes, line filter, scrollbar markers;
   - decorations → vim links;
@@ -612,3 +632,14 @@ No open architecture questions. New questions that come up during the build get 
 - ✅ Window opacity (FEATURES §15.13): render targets hold premultiplied alpha. The background writes `(colour × opacity, opacity)` over a transparent clear, so every straight-alpha draw keeps the target premultiplied. Plain panels now draw their tint over what is behind instead of recomputing the background (same pixels when opaque, cheaper). Backdrop panels replace what is under them in two draws (erase, then add the premultiplied blurred backdrop). Only when opacity < 1 are the window (`set_transparent`) and the Metal layer (`PostMultiplied`) made non-opaque, so an opaque window keeps the compositor's opaque fast path. Cost when used: the window server blends the window over what is behind it on every composite; no extra work in tblocked.
 - The scene gained per-layer glass panels and a blur point (`Scene::blur`); `tb-render` draws the background and the layers behind it into ¼-resolution textures and blurs them (§9.3 passes 4–5).
 - `--action <name>` drives actions headlessly (e.g. `--action split_right --action magnify`); any measurement flag implies `--no-session`, so measurements never touch the saved session.
+
+### Phase 3 build notes (2026-11-28)
+- **Search engine** in `tb-term::search`: one compiled query (`regex-automata`'s meta regex, already in the tree through alacritty, so no new crate) run line by line; matches are reported in display cells. Measured over a full pane (16 MB, 207k lines, release): 2–12 ms per search, 2 ms per line filter.
+- **Block output is `Arc<FrozenLines>`** so search jobs can hold it; the row index moved from `RefCell` to an uncontended `Mutex` to make it `Sync`. The IO thread changes output through `Arc::make_mut`, which copies only while a search still holds the old version (the running block, for the length of one job).
+- **The worker thread** (`tb-app::worker`) is as planned in §10: started by the first job, gone after 30 s idle, newer jobs cancel older ones for the same target. It runs pane searches, search all panes and line filters. Open searches re-run when a pane's block `generation` changes, and at most every 500 ms while a running block grows.
+- **One plan for clicks and drawing.** `tb-ui::list::plan` lays out the visible part of the block list (folds, line filters, "hidden" rows, the pinned header, links, markers) and returns rows plus hit regions; `layout()` keeps the hits and `build()` draws the same plan. A scroll target (`ScrollTarget::Block` / `Line`) set by the app is resolved by the plan and written back in `set_geometry`, so the app never needs row heights.
+- **Per-pane view state** (`tb-app::view::PaneUi`): auto-fold, per-block fold/collapse/line filter, selection, search (query, toggles, results, current match), filters, and which field has the keys. Key routing step 3 of §7.3 is `App::pane_layer_key`.
+- **zsh completion** as in §8, with two changes: the `compadd` stand-in records `-P`/`-p` prefixes, `-S` suffixes, `-d` descriptions and `IPREFIX` (so `--file=` stays), and the answer may take up to 1 s (the first Tab for a command loads its completion function). A late answer only applies if the buffer and caret are unchanged since Tab. Lesson: in the widget, `builtin typeset -ga x=()` is parsed as a function definition named `builtin`; declare and assign separately.
+- **Scrollback cap over all panes** (64 MB): checked when output arrives; the oldest finished block across panes goes first.
+- **`--then <action>`** (binary): dispatches actions once the `--run` commands are done and the shell is idle, for snapshots of selection, search and line filters.
+

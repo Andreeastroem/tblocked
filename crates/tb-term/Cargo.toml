@@ -8,3 +8,4 @@ publish = false
 alacritty_terminal.workspace = true
 log.workspace = true
 unicode-width.workspace = true
+regex-automata.workspace = true

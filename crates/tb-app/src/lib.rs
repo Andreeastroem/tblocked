@@ -5,12 +5,16 @@
 //! Phase 1 was); magnify; the theme drawer; config.toml with hot reload; session restore.
 
 pub mod actions;
+pub mod blocks;
+pub mod field;
 pub mod geom;
 pub mod input;
 pub mod keys;
 pub mod session;
 pub mod terminal;
 pub mod theme_edit;
+pub mod view;
+pub mod worker;
 
 use std::collections::HashMap;
 use std::io;
@@ -28,10 +32,22 @@ use tb_scene::Rect;
 use tb_term::{GridSize, Limits, Palette, Rgb};
 
 pub use actions::{Action, Keymap};
-pub use geom::{Geometry, Hit, MagnifyGeom, PaneButton, PaneGeom};
+pub use blocks::{AllItem, AllSearch};
+pub use geom::{
+    AllPart, BlockAction, BlockPart, Geometry, Hit, LinePart, ListGeom, MagnifyGeom, PaneButton, PaneGeom, SearchPart,
+};
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
 pub use terminal::{Counters, InputMode, TerminalPane};
 pub use theme_edit::{ColorField, SliderField, ThemeEditor, ThemeHit};
+
+/// `~/…` for paths under home.
+pub fn short_path(p: &Path) -> String {
+    let s = p.display().to_string();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && s.starts_with(&home) => format!("~{}", &s[home.len()..]),
+        _ => s,
+    }
+}
 
 /// Wakes the UI thread. The binary wraps winit's `EventLoopProxy` with coalescing.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -85,6 +101,7 @@ pub struct Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
     Theme(ThemeEditor),
+    SearchAll(AllSearch),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +179,9 @@ pub struct App {
     session_save_at: Option<Instant>,
     config_reload_at: Option<Instant>,
     theme_write_at: Option<Instant>,
+    worker: worker::Worker,
+    /// The block under the pointer (its header shows its buttons).
+    pub hover: Option<(PaneId, u64)>,
 }
 
 /// The ANSI palette for a theme: the "glass night" colours on dark themes, a darker set
@@ -237,6 +257,7 @@ impl App {
             .ok()
         });
 
+        let wake_for_worker = wake.clone();
         let mut app = App {
             io,
             wake,
@@ -273,6 +294,8 @@ impl App {
             session_save_at: None,
             config_reload_at: None,
             theme_write_at: None,
+            worker: worker::Worker::new(wake_for_worker),
+            hover: None,
         };
 
         if app.config.general.restore_session
@@ -390,6 +413,13 @@ impl App {
         for pg in &g.panes {
             if let Some(p) = self.panes.get_mut(&pg.id) {
                 p.resize(pg.grid);
+                // The layout resolved any scroll target into a scroll position.
+                if let Some(l) = pg.list {
+                    p.scroll = l.scroll;
+                    p.max_scroll = l.max_scroll;
+                    p.ui.sticky = l.sticky;
+                    p.ui.scroll_to = None;
+                }
             }
         }
         if let Some(pg) = g.panes.first() {
@@ -474,13 +504,47 @@ impl App {
                 self.toggle_magnify(id);
             }
             Action::ThemeDrawer => {
-                self.overlay = match self.overlay {
+                self.overlay = match &self.overlay {
                     Some(Overlay::Theme(_)) => None,
                     _ => Some(Overlay::Theme(ThemeEditor::default())),
                 };
             }
             Action::ClearBlocks => {
                 self.focused_pane_mut().clear_blocks();
+            }
+            Action::Search => {
+                let id = self.focused_id();
+                self.overlay = None;
+                return self.open_search(id);
+            }
+            Action::SearchAll => return self.toggle_search_all(),
+            Action::FindNext | Action::FindPrev => {
+                let id = self.focused_id();
+                let delta = if action == Action::FindNext { 1 } else { -1 };
+                if !self.focused_pane().ui.search.open {
+                    return self.open_search(id);
+                }
+                return self.goto_match(id, delta);
+            }
+            Action::FoldBlock => {
+                let id = self.focused_id();
+                return self.fold_current(id);
+            }
+            Action::AutoFold => {
+                let id = self.focused_id();
+                return self.toggle_auto_fold(id);
+            }
+            Action::FilterLines => {
+                let id = self.focused_id();
+                return self.open_line_filter(id, None);
+            }
+            Action::SelectPrevBlock | Action::SelectNextBlock => {
+                let id = self.focused_id();
+                let full = matches!(self.focused_pane().mode, InputMode::FullScreen | InputMode::Classic);
+                if full {
+                    return false;
+                }
+                return self.select_block(id, if action == Action::SelectPrevBlock { -1 } else { 1 });
             }
             Action::Quit => self.quit = true,
         }
@@ -570,6 +634,7 @@ impl App {
             Removed::NotFound => {}
         }
         self.panes.remove(&pane);
+        self.worker.cancel_pane(pane);
         self.last_cell = None;
         self.layout_changed();
     }
@@ -713,6 +778,9 @@ impl App {
             }
             InputEvent::Paste(text) => {
                 self.blink.reset(Instant::now());
+                if let Some(r) = self.paste_to_layer(&text) {
+                    return r;
+                }
                 let (home, history) = (self.home.clone(), &mut self.history);
                 let id = self.tabs[self.active].focused;
                 self.panes.get_mut(&id).is_some_and(|p| p.paste(text, history, &home))
@@ -737,6 +805,9 @@ impl App {
         if let Some(r) = self.color_key(&key, text.as_deref(), &mods) {
             return r;
         }
+        if let Some(r) = self.all_key(&key, text.as_deref(), &mods) {
+            return r;
+        }
         if key == Key::Escape && self.overlay.is_some() && !mods.cmd {
             self.overlay = None;
             return true;
@@ -745,7 +816,10 @@ impl App {
         if let Some(a) = self.keymap.lookup(&key, &mods) {
             return self.dispatch(a);
         }
-        // 3. Pane layers arrive in Phase 3 (search bar, line filter, block selection).
+        // 3. The focused pane's layers: line filter, search bar, block selection.
+        if let Some(r) = self.pane_layer_key(&key, text.as_deref(), &mods) {
+            return r;
+        }
         // 4. The focused pane.
         let id = self.tabs[self.active].focused;
         let home = self.home.clone();
@@ -773,7 +847,15 @@ impl App {
 
     fn pane_under(&self, pos: (f32, f32)) -> Option<PaneId> {
         match self.geometry.hit(pos.0, pos.1)?.1 {
-            Hit::PaneBody(p) | Hit::PaneHeader(p) | Hit::PaneButton(p, _) => Some(p),
+            Hit::PaneBody(p)
+            | Hit::PaneHeader(p)
+            | Hit::PaneButton(p, _)
+            | Hit::Block(p, ..)
+            | Hit::HiddenRun(p)
+            | Hit::Link(p, ..)
+            | Hit::Search(p, _)
+            | Hit::LineFilter(p, ..)
+            | Hit::Gutter(p) => Some(p),
             _ => None,
         }
     }
@@ -799,17 +881,24 @@ impl App {
             }
             None => {}
         }
+        // The hovered block shows its buttons.
+        let hover = match self.geometry.hit(pos.0, pos.1) {
+            Some((_, Hit::Block(p, b, _))) => Some((p, b)),
+            _ => None,
+        };
+        let hover_changed = hover != self.hover;
+        self.hover = hover;
         // Mouse reporting to the pane under the pointer, when the cell changes.
-        let Some(pane) = self.pane_under(pos).filter(|p| *p == self.focused_id()) else { return false };
+        let Some(pane) = self.pane_under(pos).filter(|p| *p == self.focused_id()) else { return hover_changed };
         let cell = self.cell_at(pane, pos);
         if cell.is_some() && cell != self.last_cell.filter(|(p, _)| *p == pane).map(|(_, c)| c) {
             self.last_cell = cell.map(|c| (pane, c));
             let held = self.held;
             if let Some(p) = self.panes.get_mut(&pane) {
-                return p.mouse(MouseKind::Move(held), cell, mods);
+                return p.mouse(MouseKind::Move(held), cell, mods) || hover_changed;
             }
         }
-        false
+        hover_changed
     }
 
     pub fn pointer_down(&mut self, button: MouseButton, mods: Mods) -> bool {
@@ -832,6 +921,9 @@ impl App {
             && let Some(Overlay::Theme(ed)) = &mut self.overlay
         {
             ed.editing = None;
+        }
+        if let Some(r) = self.block_hit(&hit, double) {
+            return r;
         }
         match hit {
             Hit::Tab(i) => {
@@ -863,6 +955,12 @@ impl App {
                     self.focus(p);
                     return true;
                 }
+                if let Some(t) = self.panes.get_mut(&p)
+                    && t.ui.focus != view::Focus::Editor
+                {
+                    t.ui.focus = view::Focus::Editor;
+                    return true;
+                }
                 let cell = self.cell_at(p, self.pointer);
                 self.panes.get_mut(&p).is_some_and(|t| t.mouse(MouseKind::Press(button), cell, mods))
             }
@@ -884,6 +982,8 @@ impl App {
             }
             Hit::Theme(h) => self.theme_hit(h, rect),
             Hit::Drawer => true,
+            // Handled by `block_hit`.
+            _ => false,
         }
     }
 
@@ -935,12 +1035,15 @@ impl App {
             self.history.merge_file(entries);
             self.history_rx = None;
         }
+        redraw |= self.apply_done();
         let visible: Vec<PaneId> = self.tab().tree.leaves();
         let mut exited = Vec::new();
         let mut layout = false;
         let mut hist = None;
+        let mut blocks_changed = false;
         for (id, p) in self.panes.iter_mut() {
             let out = p.poll();
+            blocks_changed |= out.redraw;
             if out.redraw && visible.contains(id) {
                 redraw = true;
             }
@@ -964,6 +1067,10 @@ impl App {
             if spawned.is_ok() {
                 self.history_rx = Some(rx);
             }
+        }
+        if blocks_changed {
+            self.enforce_total_cap();
+            self.refresh_searches();
         }
         for id in exited {
             log::info!("pane {id}: shell exited");

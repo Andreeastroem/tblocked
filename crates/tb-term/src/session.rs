@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::blocks::{Block, BlockKind, FrozenLines, Limits};
 use crate::osc::{Mark, OscSplitter, Piece};
@@ -50,6 +51,9 @@ pub struct Session {
     pub marks_changed: bool,
     /// Prompts seen so far (`A` marks): the host submits at most one command per prompt.
     pub prompts: u64,
+    /// Bumped whenever the set of blocks or a finished block's output changes (a block
+    /// starts, finishes, is evicted or thinned, ⌘K): search results go stale.
+    pub generation: u64,
     pending_command: Option<String>,
     next_id: u64,
     limits: Limits,
@@ -74,6 +78,7 @@ impl Session {
             dirty: true,
             marks_changed: true,
             prompts: 0,
+            generation: 0,
             pending_command: None,
             next_id: 1,
             limits,
@@ -168,6 +173,7 @@ impl Session {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.blocks.push_back(Block::new(id, BlockKind::Command, command, self.cwd.clone()));
+                self.generation += 1;
                 self.phase = Phase::Output;
             }
             Mark::CommandEnd(code) => {
@@ -195,19 +201,23 @@ impl Session {
 
     fn drain_live(&mut self) {
         if let Some(b) = self.blocks.back_mut().filter(|b| b.live) {
-            self.emu.drain_history(&mut b.out);
+            if self.emu.history_size() > 0 {
+                self.emu.drain_history(Arc::make_mut(&mut b.out));
+            }
             self.enforce_cap();
         }
     }
 
     fn end_command(&mut self, code: Option<i32>) {
         let Some(b) = self.blocks.back_mut().filter(|b| b.live) else { return };
-        self.emu.drain_history(&mut b.out);
+        self.generation += 1;
+        let out = Arc::make_mut(&mut b.out);
+        self.emu.drain_history(out);
         if self.emu.modes().alt_screen {
             // The program died in full screen: its screen is not output.
             self.emu.feed(b"\x1b[?1049l");
         }
-        self.emu.freeze_screen(&mut b.out);
+        self.emu.freeze_screen(out);
         b.finish(code);
         self.finished_bytes += text_bytes(&b.out);
         self.enforce_cap();
@@ -223,7 +233,8 @@ impl Session {
             let id = self.next_id;
             self.next_id += 1;
             let mut b = Block::new(id, BlockKind::Startup, String::new(), self.cwd.clone());
-            b.out = out;
+            b.out = Arc::new(out);
+            self.generation += 1;
             b.finish(None);
             self.finished_bytes += text_bytes(&b.out);
             self.blocks.push_back(b);
@@ -234,6 +245,7 @@ impl Session {
     pub fn clear_blocks(&mut self) {
         self.blocks.retain(|b| b.live);
         self.finished_bytes = 0;
+        self.generation += 1;
         if self.shows_raw_grid() {
             self.emu.clear_all();
         }
@@ -253,6 +265,7 @@ impl Session {
             let b = self.blocks.pop_front().unwrap();
             self.finished_bytes -= text_bytes(&b.out).min(self.finished_bytes);
             self.marks_changed = true;
+            self.generation += 1;
         }
         if self.finished_bytes + live_bytes(self) > cap
             && let Some(b) = self.blocks.back_mut()
@@ -261,12 +274,28 @@ impl Session {
             let was = text_bytes(&b.out);
             let others = self.finished_bytes - if b.live { 0 } else { was.min(self.finished_bytes) };
             let target = cap.saturating_sub(others) * 3 / 4;
-            b.out.drop_middle(self.limits.head_lines, self.limits.tail_lines, target);
+            let out = Arc::make_mut(&mut b.out);
+            out.drop_middle(self.limits.head_lines, self.limits.tail_lines, target);
             if !b.live {
-                b.out.shrink();
+                out.shrink();
+                self.generation += 1;
                 self.finished_bytes = others + text_bytes(&b.out);
             }
         }
+    }
+
+    /// Drop the oldest finished block (the cap over all panes). Returns the bytes freed.
+    pub fn evict_oldest(&mut self) -> usize {
+        if self.blocks.len() < 2 || self.blocks[0].live {
+            return 0;
+        }
+        let b = self.blocks.pop_front().unwrap();
+        let freed = text_bytes(&b.out);
+        self.finished_bytes -= freed.min(self.finished_bytes);
+        self.generation += 1;
+        self.marks_changed = true;
+        self.dirty = true;
+        freed
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -401,6 +430,24 @@ mod tests {
         assert_eq!(last.out.line_text(0), "block 2 line 00000");
         assert_eq!(last.out.line_text(last.out.len() - 1), "block 2 line 04999");
         assert!(last.out.dropped().is_some());
+    }
+
+    #[test]
+    fn evict_oldest_frees_finished_blocks_only() {
+        let mut s = session();
+        for cmd in ["one", "two"] {
+            s.feed(&[A, B, C].concat());
+            s.feed(format!("{cmd}\r\n").as_bytes());
+            s.feed(&[d(0).as_slice(), A].concat());
+        }
+        let before = (s.frozen_bytes(), s.generation);
+        let freed = s.evict_oldest();
+        assert!(freed > 0);
+        assert_eq!(s.frozen_bytes(), before.0 - freed);
+        assert!(s.generation > before.1);
+        assert_eq!(s.blocks.len(), 1);
+        // The last block stays (and a running one is never evicted).
+        assert_eq!(s.evict_oldest(), 0);
     }
 
     #[test]

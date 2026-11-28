@@ -8,11 +8,82 @@ use tb_term::GridSize;
 
 use crate::actions::Action;
 use crate::theme_edit::ThemeHit;
+use crate::view::{Scope, StatusFilter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneButton {
     Magnify,
     Close,
+    /// Auto-fold on/off (⇧⌘.).
+    AutoFold,
+    /// ⌘F.
+    Search,
+    /// ⌘⇧F.
+    SearchAll,
+    /// The remembered-filter chip: opens the search bar.
+    FilterChip,
+    /// The ✕ on the chip: clears the filters.
+    FilterChipClear,
+}
+
+/// Buttons on a block header (FEATURES §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockAction {
+    FilterLines,
+    Fold,
+    CopyOutput,
+    CopyCommand,
+    Rerun,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockPart {
+    /// Anywhere on the block (hover shows its buttons).
+    Area,
+    Header,
+    /// The pinned header at the top of the list.
+    Sticky,
+    /// The "··· N lines folded" or "folded · N lines" row.
+    FoldRow,
+    Action(BlockAction),
+}
+
+/// Controls of the search bar (FEATURES §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchPart {
+    Field,
+    Case,
+    Regex,
+    Scope(Scope),
+    Only,
+    Prev,
+    Next,
+    Close,
+    Status(StatusFilter),
+    Slow,
+    /// Cycles through the directories of the pane's blocks.
+    Dir,
+    ClearFilters,
+}
+
+/// Controls of a block's line-filter strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinePart {
+    Field,
+    Context(u8),
+    Close,
+}
+
+/// The search-all-panes overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllPart {
+    Field,
+    Case,
+    Regex,
+    /// A result row (index into the flattened list).
+    Item(usize),
+    /// Inside the panel, on nothing in particular.
+    Panel,
 }
 
 /// What is under the pointer.
@@ -32,6 +103,18 @@ pub enum Hit {
     Theme(ThemeHit),
     /// Inside a drawer, on nothing in particular.
     Drawer,
+    Block(PaneId, u64, BlockPart),
+    /// "··· N blocks hidden by filter": clears the filters.
+    HiddenRun(PaneId),
+    /// A link in a block's output: (pane, block, link text).
+    Link(PaneId, u64, String),
+    Search(PaneId, SearchPart),
+    LineFilter(PaneId, u64, LinePart),
+    /// The scrollbar marker strip.
+    Gutter(PaneId),
+    All(AllPart),
+    /// Outside the search-all panel: closes it.
+    AllBackdrop,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +130,24 @@ pub struct PaneGeom {
     /// The PTY size: the body of the pane's final rect (magnified or in its slot).
     pub grid: GridSize,
     pub buttons: Vec<(PaneButton, Rect)>,
+    /// What the block-list layout found (terminal panes showing blocks).
+    pub list: Option<ListGeom>,
+}
+
+/// The block list of a pane as laid out: its scroll range and what is pinned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListGeom {
+    /// All rows of the list, and the rows that fit in view.
+    pub total: f32,
+    pub view: f32,
+    /// The scroll (rows from the bottom) the layout used; a pending scroll target was
+    /// resolved into it.
+    pub scroll: f32,
+    pub max_scroll: f32,
+    /// The block whose header is pinned at the top.
+    pub sticky: Option<u64>,
+    /// The scrollbar marker strip.
+    pub gutter: Rect,
 }
 
 #[derive(Clone, Debug, PartialEq)]

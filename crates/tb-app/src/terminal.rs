@@ -17,6 +17,7 @@ use tb_platform::{Pty, SpawnOptions, WinSize};
 use tb_shell::{Message, Runtime};
 use tb_term::{GridSize, Limits, Palette, Phase, Session};
 
+use crate::view::PaneUi;
 use crate::{Key, Mods, MouseKind, Waker, keys};
 
 const READ_CHUNK: usize = 64 * 1024;
@@ -24,6 +25,10 @@ const READ_CHUNK: usize = 64 * 1024;
 const READS_PER_WAKE: usize = 4;
 /// No hello from the integration by then: fall back to `Classic` (§5.2 step 6).
 const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(3);
+/// A shell completion answer later than this is dropped (ARCHITECTURE §8 said 300 ms;
+/// the first Tab for a command makes zsh load its completion function, often slower).
+/// A late answer only applies if nothing was typed since Tab.
+const SHELL_COMPLETION_TIMEOUT: Duration = Duration::from_secs(1);
 pub const NOTICE_FOR: Duration = Duration::from_secs(4);
 
 /// Terminal state shared between the IO thread (writes) and the UI thread (reads).
@@ -188,6 +193,11 @@ pub struct TerminalPane {
     pub screen_origin: Option<(f32, f32)>,
     /// The grid size the PTY was last given.
     pub grid: GridSize,
+    /// Folding, selection, search and filters of the block list.
+    pub ui: PaneUi,
+    /// The shell completion request in flight: (sequence number, sent at).
+    completion: Option<(u64, Instant)>,
+    completion_seq: u64,
 }
 
 fn win_size(g: GridSize) -> WinSize {
@@ -283,6 +293,9 @@ impl TerminalPane {
             max_scroll: 0.0,
             screen_origin: None,
             grid,
+            ui: PaneUi::default(),
+            completion: None,
+            completion_seq: 0,
         })
     }
 
@@ -372,7 +385,11 @@ impl TerminalPane {
     fn editor_action(&mut self, action: Action, history: &mut History, home: &Path) -> bool {
         let cwd = self.cwd.clone().unwrap_or_else(|| home.to_path_buf());
         let mut ctx = Ctx { history, cwd: &cwd, commands: &mut self.commands };
-        match self.editor.handle(action, &mut ctx) {
+        let outcome = self.editor.handle(action, &mut ctx);
+        if let Some(req) = self.editor.take_shell_request() {
+            self.ask_shell_completion(&req);
+        }
+        match outcome {
             Outcome::Ignored => false,
             Outcome::Changed => {
                 self.scroll = 0.0;
@@ -385,8 +402,60 @@ impl TerminalPane {
         }
     }
 
+    /// Ask the pane's idle zsh for argument completions (ARCHITECTURE §8): the request
+    /// file, then the private key that runs our hidden widget.
+    fn ask_shell_completion(&mut self, req: &tb_editor::ShellRequest) {
+        let Some(rt) = &self.runtime else { return };
+        if !self.idle_at_prompt() {
+            return;
+        }
+        self.completion_seq += 1;
+        let seq = self.completion_seq;
+        let caret_chars = req.buffer[..req.caret].chars().count();
+        if let Err(e) = rt.write_completion_request(seq, &req.buffer, caret_chars) {
+            log::warn!("cannot write the completion request: {e}");
+            return;
+        }
+        self.completion = Some((seq, Instant::now()));
+        self.write_pty(tb_shell::COMPLETE_KEY);
+    }
+
+    fn on_shell_completion(&mut self, seq: u64) -> bool {
+        let Some((want, sent)) = self.completion else { return false };
+        if want != seq {
+            return false;
+        }
+        self.completion = None;
+        if sent.elapsed() > SHELL_COMPLETION_TIMEOUT {
+            log::debug!("shell completion {seq} came too late");
+            return false;
+        }
+        let Some(answer) = self.runtime.as_ref().and_then(|rt| rt.read_completion()) else { return false };
+        if answer.seq != seq {
+            return false;
+        }
+        let candidates = answer
+            .candidates
+            .into_iter()
+            .map(|c| {
+                let label = match &c.display {
+                    // `commit  -- record changes`: keep it short in the menu.
+                    Some(d) => d.chars().take(60).collect(),
+                    None => c.insert.clone(),
+                };
+                let no_space = c.suffix.is_some() || c.insert.ends_with('/');
+                tb_editor::Candidate { insert: c.insert, label, is_dir: no_space }
+            })
+            .collect();
+        self.editor.offer_shell_completions(&answer.ignored_prefix, candidates)
+    }
+
     pub fn clear_blocks(&mut self) -> bool {
-        self.term().session.clear_blocks();
+        let shared = self.shared.clone();
+        let mut t = shared.lock().unwrap();
+        t.session.clear_blocks();
+        self.ui.prune(&t.session);
+        drop(t);
         self.scroll = 0.0;
         true
     }
@@ -638,6 +707,9 @@ impl TerminalPane {
             self.title = title;
             out.redraw = true;
         }
+        if marks {
+            self.ui.prune(&t.session);
+        }
         let messages = std::mem::take(&mut t.session.messages);
         let cwd = t.session.cwd.clone();
         let phase = t.session.phase;
@@ -685,6 +757,7 @@ impl TerminalPane {
                 }
                 false
             }
+            Message::Completion(seq) => self.on_shell_completion(seq),
             Message::HistFile(path) => {
                 out.hist_file = Some(path);
                 false

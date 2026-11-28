@@ -3,8 +3,8 @@
 //! 1.1 bytes per character instead of 24 bytes per grid cell. Lines re-wrap to any width
 //! from their stored display width alone.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use unicode_width::UnicodeWidthChar;
@@ -57,7 +57,7 @@ const CHECKPOINT: usize = 1024;
 /// Wrapped-row index for one width, extended as lines are added (§4.2): the total row
 /// count of the closed lines, and the rows before every [`CHECKPOINT`]-th line, so
 /// finding the line at a given row is a binary search plus a short walk.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 struct RowIndex {
     cols: u16,
     /// Closed lines counted so far.
@@ -67,7 +67,8 @@ struct RowIndex {
     checkpoints: Vec<u32>,
 }
 
-/// Immutable-once-finished output of one block.
+/// Output of one block. Finished blocks are shared (`Arc`) with the search worker, so
+/// this is `Sync`: the cached row index sits behind a mutex nobody contends.
 #[derive(Default, Debug)]
 pub struct FrozenLines {
     text: String,
@@ -80,14 +81,29 @@ pub struct FrozenLines {
     dropped: u64,
     dropped_at: usize,
     /// Cached for the last width asked; rebuilt on a width change or a cut.
-    index: RefCell<RowIndex>,
+    index: Mutex<RowIndex>,
+}
+
+impl Clone for FrozenLines {
+    fn clone(&self) -> Self {
+        FrozenLines {
+            text: self.text.clone(),
+            line_start: self.line_start.clone(),
+            line_width: self.line_width.clone(),
+            runs: self.runs.clone(),
+            open: self.open,
+            dropped: self.dropped,
+            dropped_at: self.dropped_at,
+            index: Mutex::new(self.index.lock().unwrap().clone()),
+        }
+    }
 }
 
 impl FrozenLines {
     /// Bring the row index up to date for `cols` (only lines added since last time are
     /// counted, unless the width changed).
-    fn indexed(&self, cols: u16) -> std::cell::RefMut<'_, RowIndex> {
-        let mut ix = self.index.borrow_mut();
+    fn indexed(&self, cols: u16) -> MutexGuard<'_, RowIndex> {
+        let mut ix = self.index.lock().unwrap();
         if ix.cols != cols {
             *ix = RowIndex { cols, ..Default::default() };
         }
@@ -334,7 +350,7 @@ impl FrozenLines {
             runs.insert(pos, Run { at: a as u32, style });
         }
         self.runs = runs;
-        *self.index.borrow_mut() = RowIndex::default();
+        *self.index.get_mut().unwrap() = RowIndex::default();
         let gone = end - first;
         self.dropped += gone as u64;
         self.dropped_at = first;
@@ -366,7 +382,9 @@ pub struct Block {
     pub started: Instant,
     pub duration: Option<Duration>,
     pub exit: Option<i32>,
-    pub out: FrozenLines,
+    /// Shared with search jobs; changed through `Arc::make_mut` (copies only while a
+    /// search still holds the old version).
+    pub out: Arc<FrozenLines>,
     /// Still running: its tail rows come from the live emulator screen.
     pub live: bool,
 }
@@ -382,7 +400,7 @@ impl Block {
             started: Instant::now(),
             duration: None,
             exit: None,
-            out: FrozenLines::default(),
+            out: Arc::default(),
             live: true,
         }
     }
@@ -392,8 +410,9 @@ impl Block {
     }
 
     pub fn finish(&mut self, exit: Option<i32>) {
-        self.out.finish();
-        self.out.shrink();
+        let out = Arc::make_mut(&mut self.out);
+        out.finish();
+        out.shrink();
         self.exit = exit;
         self.duration = Some(self.started.elapsed());
         self.live = false;

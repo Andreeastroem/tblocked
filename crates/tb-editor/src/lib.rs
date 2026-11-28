@@ -98,6 +98,23 @@ pub struct Menu {
 
 const UNDO_DEPTH: usize = 200;
 
+/// Ask the shell for completions of an argument (ARCHITECTURE §8): the buffer and caret
+/// at the time of Tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellRequest {
+    pub buffer: String,
+    pub caret: usize,
+}
+
+/// A Tab whose shell answer is still due: what the buffer was, what local completion
+/// made of it, and the word being completed.
+struct PendingShell {
+    before: (String, usize),
+    after: (String, usize),
+    word: (usize, usize),
+    local: Vec<Candidate>,
+}
+
 #[derive(Default)]
 pub struct Editor {
     buf: String,
@@ -110,6 +127,8 @@ pub struct Editor {
     nav: Option<Nav>,
     ghost: Option<String>,
     menu: Option<Menu>,
+    shell: Option<PendingShell>,
+    request: Option<ShellRequest>,
 }
 
 fn is_word(c: char) -> bool {
@@ -276,6 +295,63 @@ impl Editor {
             return Outcome::Ignored;
         }
         let (word, items) = complete::complete(&self.buf, self.caret, ctx.cwd, ctx.commands);
+        let before = (self.buf.clone(), self.caret);
+        let out = self.apply_candidates(word.start, word.end, items.clone());
+        // Arguments: also ask the shell's own completion; its answer merges in later.
+        if !word.command_position {
+            self.shell = Some(PendingShell {
+                before: before.clone(),
+                after: (self.buf.clone(), self.caret),
+                word: (word.start, word.end),
+                local: items,
+            });
+            self.request = Some(ShellRequest { buffer: before.0, caret: before.1 });
+        }
+        out
+    }
+
+    /// Take the completion request for the shell made by the last Tab, if any.
+    pub fn take_shell_request(&mut self) -> Option<ShellRequest> {
+        self.request.take()
+    }
+
+    /// The shell's candidates for the last Tab. They merge with the local ones if nothing
+    /// was typed since; `ignored_prefix` is a part of the word the shell keeps (`--file=`).
+    /// Returns true if the editor changed.
+    pub fn offer_shell_completions(&mut self, ignored_prefix: &str, candidates: Vec<Candidate>) -> bool {
+        let Some(p) = self.shell.take() else { return false };
+        if (self.buf.as_str(), self.caret) != (p.after.0.as_str(), p.after.1) {
+            return false;
+        }
+        let mut merged = p.local.clone();
+        for c in candidates {
+            if !merged.iter().any(|m| m.insert == c.insert) {
+                merged.push(c);
+            }
+        }
+        if merged.len() == p.local.len() {
+            return false;
+        }
+        // Redo the Tab on the original text with every candidate.
+        self.buf = p.before.0;
+        self.caret = p.before.1;
+        self.menu = None;
+        let (mut start, end) = p.word;
+        if !ignored_prefix.is_empty() && self.buf[start..end].starts_with(ignored_prefix) {
+            start += ignored_prefix.len();
+        }
+        self.apply_candidates(start, end, merged);
+        true
+    }
+
+    /// Put candidates for `start..end` into the buffer: one is inserted, several insert
+    /// their common prefix and open the menu.
+    fn apply_candidates(&mut self, start: usize, end: usize, items: Vec<Candidate>) -> Outcome {
+        struct W {
+            start: usize,
+            end: usize,
+        }
+        let word = W { start, end };
         match items.len() {
             0 => Outcome::Ignored,
             1 => {
@@ -735,6 +811,41 @@ mod tests {
         assert_eq!(t.e.handle(Action::Submit, &mut ctx), Outcome::Changed, "↩ picks, doesn't run");
         assert_eq!(t.e.text(), "cat alps.txt ");
         assert!(t.e.menu().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shell_completions_merge_unless_typed_since() {
+        let dir = std::env::temp_dir().join(format!("tb-editor-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cand = |s: &str| Candidate { insert: s.into(), label: s.into(), is_dir: false };
+        let mut t = T::new(&[]);
+        t.typ("git checkout ma");
+        let mut ctx = Ctx { history: &t.h, cwd: &dir, commands: &mut t.c };
+        // No local match for "ma" in an empty dir; the shell is asked.
+        t.e.handle(Action::Complete, &mut ctx);
+        let req = t.e.take_shell_request().expect("asks the shell");
+        assert_eq!((req.buffer.as_str(), req.caret), ("git checkout ma", 15));
+        assert!(t.e.offer_shell_completions("", vec![cand("main"), cand("master")]));
+        assert_eq!(t.e.text(), "git checkout ma");
+        assert_eq!(t.e.menu().unwrap().items.len(), 2);
+        // One candidate is inserted with a space; an ignored prefix stays.
+        let mut t = T::new(&[]);
+        t.typ("tool --file=ab");
+        let mut ctx = Ctx { history: &t.h, cwd: &dir, commands: &mut t.c };
+        t.e.handle(Action::Complete, &mut ctx);
+        t.e.take_shell_request().unwrap();
+        assert!(t.e.offer_shell_completions("--file=", vec![cand("abc.txt")]));
+        assert_eq!(t.e.text(), "tool --file=abc.txt ");
+        // Typing after Tab: a late answer is dropped.
+        let mut t = T::new(&[]);
+        t.typ("git checkout ma");
+        let mut ctx = Ctx { history: &t.h, cwd: &dir, commands: &mut t.c };
+        t.e.handle(Action::Complete, &mut ctx);
+        t.typ("i");
+        assert!(!t.e.offer_shell_completions("", vec![cand("main")]));
+        assert_eq!(t.e.text(), "git checkout mai");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

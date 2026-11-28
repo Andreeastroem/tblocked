@@ -53,3 +53,31 @@ Notes:
 | seq 1..1,000,000 (blocks, 16 MB cap) | peak 151 MB | 1.36s total | | |
 | 1 pane → 4 panes (2 tabs), idle | 130 MB → 131 MB | | | 8 |
 | magnify animation (frames, max_fps 60) | | 11 frames | | |
+
+### 2026-11-28 · 6d8ebfa+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| idle, 1 pane, blinking (5–25 s) | 131 MB (graphics 80 MB) | 0.4% | 0.1/s | 8 |
+| idle, 1 pane, settled (35–65 s) | | 0.0% | 0.7/s | |
+| cat 100 MB file (wall incl. startup) | peak 164 MB | 1.98s total | | |
+| seq 1..1,000,000 (blocks, 16 MB cap) | peak 155 MB | 1.40s total | | |
+| 1 pane → 4 panes (2 tabs), idle | 134 MB → 135 MB | | | 10 |
+| magnify animation (frames, max_fps 60) | | 11 frames | | |
+
+### 2026-11-28 · 6d8ebfa+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| cat 100 MB file (wall incl. startup) | peak 163 MB | 1.72s total | | |
+
+### 2026-11-28 · 6d8ebfa+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| cat 100 MB file (wall incl. startup) | peak 155 MB | 1.45s total | | |
+
+Notes (Phase 3):
+- The `cat` rows above vary between 1.45 and 1.98 s between runs; the slow ones are each binary's first run, before the 100 MB file is cached. Alternating runs with the Phase 2 build (6d8ebfa): 1.45–1.46 s vs 1.45–1.49 s.
+- 10 threads vs 8: idle macOS dispatch workqueue threads; tblocked's own threads are unchanged.
+- Search over a full pane (16 MB, 207k lines): 2–12 ms on the worker thread; line filter 2 ms (`cargo test --release -p tb-app timing -- --ignored --nocapture`).

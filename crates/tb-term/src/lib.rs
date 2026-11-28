@@ -6,6 +6,7 @@
 pub mod blocks;
 pub mod osc;
 mod palette;
+pub mod search;
 mod session;
 
 use std::sync::{Arc, Mutex};
@@ -343,6 +344,24 @@ impl Emulator {
         for r in 0..rows {
             freeze_row(&grid[Line(r as i32)], cols, out, &mut self.scratch);
         }
+    }
+
+    /// The text of one visible row with wide-character spacers left out, so display
+    /// cells follow from the characters' widths (for searching the screen of a
+    /// full-screen app).
+    pub fn screen_line(&self, row: usize) -> String {
+        let grid = self.term.grid();
+        let line = Line(row as i32 - grid.display_offset() as i32);
+        let mut s = String::with_capacity(grid.columns());
+        for c in 0..grid.columns() {
+            let cell = &grid[line][Column(c)];
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            s.push(if cell.c == '\0' { ' ' } else { cell.c });
+        }
+        s.truncate(s.trim_end().len());
+        s
     }
 
     /// The text of one visible row (for tests and debugging).

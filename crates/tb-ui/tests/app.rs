@@ -245,3 +245,134 @@ fn theme_drawer_writes_config_and_hot_reload_applies() {
     assert!(a.toasts.iter().any(|t| t.error && t.text.contains("line 2")), "{:?}", a.toasts);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Poll until `cond` holds (real zsh output arrives asynchronously).
+fn wait(a: &mut App, what: &str, cond: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !cond(a) {
+        if Instant::now() >= deadline {
+            let p = a.focused_pane();
+            let t = p.term();
+            let blocks: Vec<_> = t.session.blocks.iter().map(|b| (b.command.clone(), b.live, b.out.plain_text())).collect();
+            panic!(
+                "timed out waiting for {what}: phase {:?}, mode {:?}, blocks {blocks:?}, toasts {:?}, screen {:?}",
+                t.session.phase,
+                p.mode,
+                a.toasts,
+                (0..5).map(|r| t.session.emu.row_text(r)).collect::<Vec<_>>()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        a.poll();
+        a.on_timer(Instant::now());
+        relayout(a);
+    }
+}
+
+fn finished_blocks(a: &App) -> usize {
+    a.focused_pane().term().session.blocks.iter().filter(|b| !b.live).count()
+}
+
+fn typ(a: &mut App, s: &str) {
+    for c in s.chars() {
+        a.handle(InputEvent::Key { key: Key::Char(c.to_string()), text: Some(c.to_string()), mods: Mods::default() });
+    }
+    relayout(a);
+}
+
+fn has(a: &App, want: impl Fn(&Hit) -> bool) -> bool {
+    a.geometry.hits.iter().any(|(_, h)| want(h))
+}
+
+#[test]
+fn blocks_fold_select_search_filter() {
+    use tb_app::{BlockPart, PaneButton, SearchPart};
+    use tb_app::view::StatusFilter;
+    let mut a = app(None, None);
+    let id = a.focused_id();
+    for cmd in ["seq 1 400", "echo hello; false", "printf 'see src/main.rs:3:5 here\\n'"] {
+        a.run_in_pane(id, cmd);
+    }
+    wait(&mut a, "three blocks", |a| finished_blocks(a) == 3 && a.focused_pane().mode == tb_app::InputMode::Editing);
+    let ids: Vec<u64> = a.focused_pane().term().session.blocks.iter().map(|b| b.id).collect();
+    let (seq, fail, link) = (ids[0], ids[1], ids[2]);
+
+    // Long output is folded by default (> 300 lines): its fold row is on screen.
+    key(&mut a, Key::Up, cmd()); // ⌘↑ selects the newest block…
+    assert_eq!(a.focused_pane().ui.selected, Some(link));
+    key(&mut a, Key::Up, cmd());
+    key(&mut a, Key::Up, cmd()); // …and further up.
+    assert_eq!(a.focused_pane().ui.selected, Some(seq));
+    assert!(has(&a, |h| *h == Hit::Block(id, seq, BlockPart::FoldRow)), "folded");
+    // ⌘. unfolds the selected block; again folds it.
+    key(&mut a, Key::Char(".".into()), cmd());
+    assert!(!has(&a, |h| *h == Hit::Block(id, seq, BlockPart::FoldRow)));
+    key(&mut a, Key::Char(".".into()), cmd());
+    assert!(has(&a, |h| *h == Hit::Block(id, seq, BlockPart::FoldRow)));
+    // Esc returns to the input.
+    key(&mut a, Key::Escape, Mods::default());
+    assert_eq!(a.focused_pane().ui.selected, None);
+
+    // Links in output: path:line:col.
+    assert!(has(&a, |h| matches!(h, Hit::Link(p, b, t) if *p == id && *b == link && t == "src/main.rs:3:5")));
+
+    // ⌘F, type: matches in the command and the output of the failing block.
+    key(&mut a, Key::Char("f".into()), cmd());
+    assert!(a.focused_pane().ui.search.open);
+    typ(&mut a, "hello");
+    wait(&mut a, "search results", |a| a.focused_pane().ui.search.results.is_some());
+    let s = &a.focused_pane().ui.search;
+    let r = s.results.as_ref().unwrap();
+    assert_eq!((r.total, r.per_block.len()), (2, 1), "{r:?}");
+    assert_eq!(s.current, Some(1), "jumps to the newest match");
+    // ↩ moves on (wrapping).
+    key(&mut a, Key::Enter, Mods::default());
+    assert_eq!(a.focused_pane().ui.search.current, Some(0));
+
+    // Filter: failed blocks only; the others collapse into a "hidden" row.
+    let r = find(&a, |h| *h == Hit::Search(id, SearchPart::Status(StatusFilter::Failed)));
+    click(&mut a, center(r).0, center(r).1);
+    assert_eq!(a.focused_pane().ui.filters.status, StatusFilter::Failed);
+    assert!(has(&a, |h| *h == Hit::HiddenRun(id)));
+    assert!(!has(&a, |h| matches!(h, Hit::Block(_, b, BlockPart::Header) if *b == seq)));
+    // Esc closes the bar; the filter stays, shown as a chip in the header.
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(!a.focused_pane().ui.search.open);
+    assert!(has(&a, |h| *h == Hit::PaneButton(id, PaneButton::FilterChip)));
+    let x = find(&a, |h| *h == Hit::PaneButton(id, PaneButton::FilterChipClear));
+    click(&mut a, center(x).0, center(x).1);
+    assert!(!a.focused_pane().ui.filters.active());
+    assert!(!has(&a, |h| *h == Hit::PaneButton(id, PaneButton::FilterChip)));
+
+    // Line filter on the long block: matching lines only.
+    a.select_block(id, -1);
+    a.select_block(id, -1);
+    a.select_block(id, -1);
+    key(&mut a, Key::Char("f".into()), Mods { alt_left: true, ..cmd() });
+    assert_eq!(a.focused_pane().ui.focus, tb_app::view::Focus::LineFilter(seq));
+    typ(&mut a, "^39");
+    wait(&mut a, "line filter", |a| a.focused_pane().ui.line_filter(seq).is_some_and(|l| l.shown.is_some()));
+    let lf = a.focused_pane().ui.line_filter(seq).unwrap();
+    assert_eq!(lf.hits, 11, "39 and 390–399");
+    assert!(has(&a, |h| matches!(h, Hit::LineFilter(p, b, _) if *p == id && *b == seq)));
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(a.focused_pane().ui.line_filter(seq).is_none());
+    let _ = fail;
+
+    // ⌘⇧F: search all panes; ↩ goes to the pane with its search open.
+    a.dispatch(Action::SplitRight);
+    relayout(&mut a);
+    assert_ne!(a.focused_id(), id);
+    key(&mut a, Key::Char("f".into()), Mods { shift: true, ..cmd() });
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::SearchAll(_))));
+    typ(&mut a, "hello");
+    wait(&mut a, "search all", |a| matches!(&a.overlay, Some(tb_app::Overlay::SearchAll(s)) if s.done));
+    if let Some(tb_app::Overlay::SearchAll(s)) = &a.overlay {
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].pane, id);
+    }
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.overlay.is_none());
+    assert_eq!(a.focused_id(), id);
+    assert!(a.focused_pane().ui.search.open);
+}

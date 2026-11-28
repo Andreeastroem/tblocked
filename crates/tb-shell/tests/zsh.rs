@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tb_platform::{Pty, SpawnOptions, WinSize};
-use tb_shell::{Message, Runtime, SUBMIT_KEY};
+use tb_shell::{COMPLETE_KEY, Message, Runtime, SUBMIT_KEY};
 use tb_term::{GridSize, Limits, Palette, Phase, Session};
 
 struct Shell {
@@ -29,9 +29,17 @@ impl Drop for TempDir {
 
 impl Shell {
     fn start() -> Shell {
+        Shell::start_with(None)
+    }
+
+    /// With a `.zshrc` of the given content in the (otherwise empty) user ZDOTDIR.
+    fn start_with(zshrc: Option<&str>) -> Shell {
         let tmp = std::env::temp_dir().join(format!("tb-shell-test-{}-{:?}", std::process::id(), Instant::now()));
         let home = tmp.join("zdotdir");
         std::fs::create_dir_all(&home).unwrap();
+        if let Some(rc) = zshrc {
+            std::fs::write(home.join(".zshrc"), rc).unwrap();
+        }
         let shell_dir = tb_shell::install(&tmp).unwrap();
         let runtime = Runtime::create(rand_pane()).unwrap();
         let env = tb_shell::env(&shell_dir, &runtime, Some(home.to_str().unwrap()), 1);
@@ -63,6 +71,9 @@ impl Shell {
             match self.pty.read(&mut buf) {
                 Ok(0) => panic!("shell exited while waiting for {what}"),
                 Ok(n) => {
+                    if std::env::var_os("TB_DEBUG").is_some() {
+                        eprintln!("<<{}>>", String::from_utf8_lossy(&buf[..n]).escape_debug());
+                    }
                     self.session.feed(&buf[..n]);
                     let replies = self.session.emu.take_replies();
                     if !replies.is_empty() {
@@ -89,8 +100,10 @@ impl Shell {
     }
 }
 
+/// A pane id unique within this test process (each test gets its own runtime dir).
 fn rand_pane() -> u64 {
-    Instant::now().elapsed().as_nanos() as u64 ^ (std::process::id() as u64) << 20
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    1_000_000 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[test]
@@ -139,4 +152,33 @@ fn commands_become_blocks() {
     sh.pty.write(b"garbage").unwrap();
     let b = sh.run("echo clean");
     assert_eq!(b.out.plain_text(), "clean");
+}
+
+#[test]
+fn argument_completion_from_zsh() {
+    let rc = "autoload -Uz compinit && compinit -u -d \"$ZDOTDIR/.zcompdump\"\n\
+              _tbtest() { compadd alpha beta-two; compadd -S '' -- gamma= }\n\
+              compdef _tbtest tbtest\n";
+    let mut sh = Shell::start_with(Some(rc));
+    sh.pump_until("first prompt", |s| s.phase == Phase::Input);
+    // The pane asks: buffer + cursor, then the private key.
+    sh.session.messages.clear();
+    sh.runtime.write_completion_request(1, "tbtest ", 7).unwrap();
+    sh.pty.write(COMPLETE_KEY).unwrap();
+    sh.pump_until("completion answer", |s| s.messages.iter().any(|m| m == "cmp;1"));
+    let c = sh.runtime.read_completion().unwrap();
+    let inserts: Vec<&str> = c.candidates.iter().map(|c| c.insert.as_str()).collect();
+    assert_eq!(inserts, ["alpha", "beta-two", "gamma="], "{c:?}");
+    assert_eq!(c.candidates[2].suffix.as_deref(), Some(""));
+    // Only what matches the word so far.
+    sh.session.messages.clear();
+    sh.runtime.write_completion_request(2, "tbtest be", 9).unwrap();
+    sh.pty.write(COMPLETE_KEY).unwrap();
+    sh.pump_until("second answer", |s| s.messages.iter().any(|m| m == "cmp;2"));
+    let c = sh.runtime.read_completion().unwrap();
+    assert_eq!(c.candidates.len(), 1);
+    assert_eq!(c.candidates[0].insert, "beta-two");
+    // zsh's own buffer is left as it was: the next command runs cleanly.
+    let b = sh.run("echo after");
+    assert_eq!(b.out.plain_text(), "after");
 }
