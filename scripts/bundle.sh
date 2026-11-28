@@ -6,6 +6,7 @@
 #   scripts/bundle.sh          build release + (re)make the bundle
 #   scripts/bundle.sh --open   ...and launch it (quits a running copy first)
 #   scripts/bundle.sh --fast   skip the cargo build (just remake the bundle)
+#   scripts/bundle.sh --dist   COPY the binary into the bundle (self-contained, for release zips)
 #
 # The bundle's executable is a SYMLINK to target/release/tb, so after any
 # `cargo build --release` (or `cargo run --release`) the app is already up to date: there
@@ -15,12 +16,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . "$HOME/.cargo/env" 2>/dev/null || true
 
-open_app=0; build=1
+open_app=0; build=1; dist=0
 for a in "$@"; do
   case "$a" in
     --open) open_app=1 ;;
     --fast) build=0 ;;
-    *) echo "usage: scripts/bundle.sh [--open] [--fast]" >&2; exit 2 ;;
+    --dist) dist=1 ;;
+    *) echo "usage: scripts/bundle.sh [--open] [--fast] [--dist]" >&2; exit 2 ;;
   esac
 done
 
@@ -32,7 +34,7 @@ APP="$PWD/target/tblocked.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/logo/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-ln -s "$BIN" "$APP/Contents/MacOS/tb"
+if [ "$dist" = 1 ]; then cp "$BIN" "$APP/Contents/MacOS/tb"; else ln -s "$BIN" "$APP/Contents/MacOS/tb"; fi
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,6 +45,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>tb</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>${TB_VERSION:-0.0.0}</string>
 <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD 2>/dev/null || echo dev)</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
