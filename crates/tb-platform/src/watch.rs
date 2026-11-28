@@ -107,6 +107,93 @@ impl Drop for FileWatcher {
     }
 }
 
+/// Watches a plugins directory: the root, each plugin's directory and the files in them
+/// (one level; editing `main.py` does not touch its directory, so the files are watched
+/// too). One thread blocked in `kevent`; after any change the watch list is rebuilt, so new
+/// plugins and replaced files are picked up.
+pub struct TreeWatcher {
+    stop: Option<std::io::PipeWriter>,
+    thread: Option<JoinHandle<()>>,
+}
+
+const FILE_CAP: usize = 256;
+
+fn tree_files(root: &Path) -> Vec<File> {
+    let mut out = Vec::new();
+    out.extend(open_evtonly(root).ok());
+    let Ok(rd) = std::fs::read_dir(root) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        out.extend(open_evtonly(&p).ok());
+        let Ok(inner) = std::fs::read_dir(&p) else { continue };
+        for f in inner.flatten() {
+            let name = f.file_name();
+            let name = name.to_string_lossy();
+            if out.len() >= FILE_CAP || name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
+                continue;
+            }
+            if f.path().is_file() {
+                out.extend(open_evtonly(&f.path()).ok());
+            }
+        }
+    }
+    out
+}
+
+impl TreeWatcher {
+    pub fn new(root: &Path, changed: impl Fn() + Send + 'static) -> io::Result<TreeWatcher> {
+        std::fs::create_dir_all(root)?;
+        let kq = kqueue()?;
+        let (stop_rx, stop_tx) = std::io::pipe()?;
+        let stop = Event::new(EventFilter::Read(stop_rx.as_raw_fd()), EventFlags::ADD, std::ptr::null_mut());
+        let flags = VnodeEvents::WRITE | VnodeEvents::EXTEND | VnodeEvents::DELETE | VnodeEvents::RENAME;
+        let mut watched = tree_files(root);
+        let mut changes = vec![stop];
+        changes.extend(watched.iter().map(|f| vnode(f, flags)));
+        // SAFETY: the fds in `changes` are open (owned by `watched` and `stop_rx`).
+        unsafe { register(&kq, &changes)? };
+        let root = root.to_path_buf();
+        let thread = std::thread::Builder::new().name("tb-watch-plugins".into()).spawn(move || {
+            let _stop_rx = stop_rx;
+            let mut buf: Vec<Event> = Vec::with_capacity(16);
+            loop {
+                buf.clear();
+                // SAFETY: no change list; the registered fds stay open in this thread.
+                if let Err(e) = unsafe { kevent(&kq, &[], rustix::buffer::spare_capacity(&mut buf), None) } {
+                    if e == rustix::io::Errno::INTR {
+                        continue;
+                    }
+                    log::warn!("plugin watcher stopped: {e}");
+                    return;
+                }
+                if buf.iter().any(|ev| matches!(ev.filter(), EventFilter::Read(_))) {
+                    return;
+                }
+                // Rebuild: closing the old fds removes their registrations.
+                watched.clear();
+                watched.extend(tree_files(&root));
+                let ch: Vec<Event> = watched.iter().map(|f| vnode(f, flags)).collect();
+                // SAFETY: the fds in `ch` are open (owned by `watched`).
+                let _ = unsafe { register(&kq, &ch) };
+                changed();
+            }
+        })?;
+        Ok(TreeWatcher { stop: Some(stop_tx), thread: Some(thread) })
+    }
+}
+
+impl Drop for TreeWatcher {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +241,33 @@ mod tests {
         assert!(wait_for(&n, before + 1), "write after replace");
         drop(w); // joins the thread
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tree_watcher_sees_edits_new_plugins_and_new_files() {
+        let root = std::env::temp_dir().join(format!("tb-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/main.py"), "1").unwrap();
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let _w = TreeWatcher::new(&root, move || {
+            n2.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        // editing a file in place
+        std::fs::write(root.join("a/main.py"), "2").unwrap();
+        assert!(wait_for(&n, 1), "in-place edit");
+        // a new plugin directory
+        let before = n.load(Ordering::SeqCst);
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        assert!(wait_for(&n, before + 1), "new plugin dir");
+        // a file created in it, then edited (needs the rebuilt watch list)
+        std::fs::write(root.join("b/plugin.toml"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let before = n.load(Ordering::SeqCst);
+        std::fs::write(root.join("b/plugin.toml"), "yy").unwrap();
+        assert!(wait_for(&n, before + 1), "edit of a file created after start");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

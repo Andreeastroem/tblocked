@@ -21,6 +21,9 @@ pub struct SessionTab {
     /// Index (tree order) of the focused pane.
     #[serde(default)]
     pub focused: usize,
+    /// A name the user gave the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub root: Spec,
 }
 
@@ -78,8 +81,9 @@ mod tests {
         let s = SessionFile {
             active: 1,
             tabs: vec![
-                SessionTab { focused: 0, root: leaf("~") },
+                SessionTab { focused: 0, name: None, root: leaf("~") },
                 SessionTab {
+                    name: Some("work".into()),
                     focused: 1,
                     root: Spec::Split {
                         split: Dir::Row,

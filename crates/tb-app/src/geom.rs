@@ -59,6 +59,8 @@ pub enum SearchPart {
     Prev,
     Next,
     Close,
+    /// `⋯`: show or hide the options that did not fit.
+    More,
     Status(StatusFilter),
     Slow,
     /// Cycles through the directories of the pane's blocks.
@@ -103,6 +105,8 @@ pub enum Hit {
     Theme(ThemeHit),
     /// Inside a drawer, on nothing in particular.
     Drawer,
+    /// A clickable thing in a widget or plugin pane: a button id, or `action#row`.
+    Widget(PaneId, String),
     Block(PaneId, u64, BlockPart),
     /// "··· N blocks hidden by filter": clears the filters.
     HiddenRun(PaneId),
@@ -115,6 +119,9 @@ pub enum Hit {
     All(AllPart),
     /// Outside the search-all panel: closes it.
     AllBackdrop,
+    /// The keybindings list, and outside it (closes it).
+    Keys,
+    KeysBackdrop,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +139,11 @@ pub struct PaneGeom {
     pub buttons: Vec<(PaneButton, Rect)>,
     /// What the block-list layout found (terminal panes showing blocks).
     pub list: Option<ListGeom>,
+    /// Widget panes: the height of the whole view in pixels, for scrolling.
+    pub view_height: f32,
+    /// A widget pane too short to show its view: drawn as just its header, with a one-line
+    /// summary (`CPU 24%`) next to the title.
+    pub collapsed: bool,
 }
 
 /// The block list of a pane as laid out: its scroll range and what is pinned.

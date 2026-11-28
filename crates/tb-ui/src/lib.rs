@@ -12,6 +12,8 @@ mod input;
 mod list;
 mod paint;
 mod pane;
+mod keys;
+mod viewdraw;
 
 use std::time::Instant;
 
@@ -55,6 +57,8 @@ pub(crate) struct Tones {
     pub dim: Rgba,
     pub faint: Rgba,
     pub ghost: Rgba,
+    /// Rail labels and pane-header buttons (theme `chrome_text`).
+    pub chrome: Rgba,
     pub accent: Rgba,
     pub on_accent: Rgba,
     pub ok: Rgba,
@@ -78,6 +82,7 @@ impl Tones {
         Tones {
             fg: k.fg,
             dim: k.fg_dim,
+            chrome: k.chrome,
             faint: k.ink.with_alpha(0.08),
             ghost: k.ghost,
             accent: k.accent,
@@ -150,10 +155,29 @@ fn big_text(layer: &mut Layer, m: CellMetrics, x: f32, y: f32, s: &str, color: R
     x
 }
 
-/// The rail's buttons (FEATURES §2): openers on top, drawer toggles at the bottom.
-/// Widgets, plugins and the layouts drawer arrive in Phase 4.
-const RAIL_TOP: &[(Action, &str, &str)] = &[(Action::NewPane, "›_", "term")];
-const RAIL_BOTTOM: &[(Action, &str, &str)] = &[(Action::ThemeDrawer, "◐", "theme")];
+/// The rail's buttons (FEATURES §2): openers on top (a terminal, the built-in widgets, then
+/// installed widget plugins), drawer toggles at the bottom. The layouts drawer comes later.
+fn rail_top(app: &App) -> Vec<(Action, String, String)> {
+    let mut v = vec![(Action::NewPane, "›_".to_string(), "term".to_string())];
+    for k in tb_widgets::ALL {
+        let label = match k {
+            tb_widgets::Kind::Processes => "procs".to_string(),
+            tb_widgets::Kind::Memory => "mem".to_string(),
+            tb_widgets::Kind::Network => "net".to_string(),
+            k => k.name().to_string(),
+        };
+        v.push((Action::Widget(k), k.icon().to_string(), label));
+    }
+    for (i, p) in app.plugin_widgets.iter().enumerate() {
+        v.push((Action::PluginWidget(i as u16), p.manifest.icon_glyph(), p.manifest.name.chars().take(5).collect()));
+    }
+    v
+}
+/// A widget pane shorter than its header plus this many text rows collapses to its header.
+const COLLAPSE_BELOW: f32 = 6.0;
+/// Extra space (points) above the first plugin button, where the divider is drawn.
+const RAIL_DIVIDER: f32 = 10.0;
+const RAIL_BOTTOM: &[(Action, &str, &str)] = &[(Action::Keys, "?", "keys"), (Action::ThemeDrawer, "◐", "theme")];
 
 fn grid_for(body: Rect, cell: CellMetrics) -> GridSize {
     let cols = ((body.w / cell.width).floor() as u16).max(4);
@@ -219,8 +243,15 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
         let bh = (RAIL_BUTTON * s).round();
         let inset = (4.0 * s).round();
         let mut y = rail.y + (8.0 * s).round();
-        for (a, ..) in RAIL_TOP {
-            g.hits.push((Rect::new(rail.x + inset, y, rail.w - 2.0 * inset, bh), Hit::Action(*a)));
+        // Only what fits above the bottom buttons (the palette will list the rest).
+        let step = bh + 2.0 * s;
+        let room = rail.h - (8.0 * s).round() - (RAIL_BOTTOM.len() as f32 * step) - (16.0 * s).round();
+        let fit = (room / step).floor().max(1.0) as usize;
+        for (a, ..) in rail_top(app).into_iter().take(fit) {
+            if a == Action::PluginWidget(0) {
+                y += RAIL_DIVIDER * s; // room for the line between built-ins and plugins
+            }
+            g.hits.push((Rect::new(rail.x + inset, y, rail.w - 2.0 * inset, bh), Hit::Action(a)));
             y += bh + 2.0 * s;
         }
         let mut y = rail.y + rail.h - (8.0 * s).round();
@@ -236,7 +267,17 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
     // Panes.
     let tab = app.tab();
     let area = g.workspace.inset((WORKSPACE_PAD * s).round());
-    let placed = tab.tree.place(area, (GAP * s).round());
+    // Panes too short for their view collapse to a header strip (pass 1: by their slot);
+    // the strips then keep just their height and the rest goes to their neighbours (pass 2).
+    let strip_h = (HEADER * s).round();
+    let short = |id: tb_layout::PaneId, r: Rect| app.widgets.contains_key(&id) && r.h < strip_h + COLLAPSE_BELOW * w.cell.height;
+    let first = tab.tree.place(area, (GAP * s).round());
+    let strips: Vec<tb_layout::PaneId> = first.panes.iter().filter(|(id, r)| short(*id, *r)).map(|(id, _)| *id).collect();
+    let placed = if strips.is_empty() {
+        first
+    } else {
+        tab.tree.place_with(area, (GAP * s).round(), &|id| strips.contains(&id).then_some(strip_h))
+    };
     let magnify = tab.magnify.and_then(|m| {
         let slot = placed.rect(m.pane)?;
         Some((m, slot))
@@ -255,11 +296,37 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             }
             _ => (rect, rect),
         };
-        let (header, body, buttons) = pane_parts(drawn, s, w.small);
+        let (header, body, mut buttons) = pane_parts(drawn, s, w.small);
         let (_, final_body, _) = pane_parts(final_rect, s, w.small);
-        let mut pg =
-            PaneGeom { id, number: i + 1, rect: drawn, header, body, grid: grid_for(final_body, w.cell), buttons, list: None };
-        let (content, list) = content_hits(app, &pg, w);
+        let is_widget = app.widgets.contains_key(&id);
+        if is_widget {
+            buttons.retain(|(b, _)| matches!(b, PaneButton::Close | PaneButton::Magnify));
+        }
+        let mut pg = PaneGeom {
+            id,
+            number: i + 1,
+            rect: drawn,
+            header,
+            body,
+            grid: grid_for(final_body, w.cell),
+            buttons,
+            list: None,
+            view_height: 0.0,
+            collapsed: false,
+        };
+        if is_widget && !g.magnify.as_ref().is_some_and(|m| m.pane == id) && strips.contains(&id) {
+            // Too short for its view: just the header (the slot below stays empty).
+            pg.collapsed = true;
+            pg.rect.h = pg.header.h;
+            pg.body = Rect::new(pg.header.x, pg.header.y + pg.header.h, pg.header.w, 0.0);
+        }
+        let (content, list) = if is_widget {
+            let (hits, height) = widget_hits(app, &pg, w);
+            pg.view_height = height;
+            (hits, None)
+        } else {
+            content_hits(app, &pg, w)
+        };
         pg.list = list;
         if g.magnify.as_ref().is_some_and(|m| m.pane == id) {
             magnified_geom = Some((pg.clone(), content));
@@ -287,17 +354,21 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
     }
 
     // The drawer (over everything but the rail and title bar).
-    if let Some(Overlay::Theme(_)) = &app.overlay {
+    if let Some(Overlay::Theme(ed)) = &app.overlay {
         let m = (WORKSPACE_PAD * s).round();
         let dw = (DRAWER_W * s).round().min(g.workspace.w - 2.0 * m);
         let r = Rect::new(g.workspace.x + g.workspace.w - dw - m, g.workspace.y + m, dw, g.workspace.h - 2.0 * m);
         g.hits.push((r, Hit::Drawer));
-        for c in drawer::controls(r, w) {
+        for c in drawer::controls(r, w, ed.collapsed) {
             if let Some(h) = c.hit {
                 g.hits.push((c.rect, Hit::Theme(h)));
             }
         }
         g.drawer = Some(r);
+    }
+    if let Some(Overlay::Keys) = &app.overlay {
+        let l = keys::layout(app, g.workspace, w);
+        keys::hits(&l, window, &mut g.hits);
     }
     if let Some(Overlay::SearchAll(st)) = &app.overlay {
         let l = all::layout(st, g.workspace, w);
@@ -343,6 +414,22 @@ fn content_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, Opti
         hits.push((x, Hit::PaneButton(pg.id, PaneButton::FilterChipClear)));
     }
     (hits, list)
+}
+
+/// The clickable parts of a widget pane's view, and the view's height.
+fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32) {
+    let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0) };
+    let t = Tones::new(app);
+    let ctx = viewdraw::ViewCtx { t: &t, cell: w.cell, small: w.small, scale: w.scale, pointer: (-1.0, -1.0) };
+    let out = viewdraw::draw(&wp.display_view(), pg.body, wp.scroll, &ctx);
+    let clip = pg.body;
+    let hits = out
+        .hits
+        .into_iter()
+        .filter(|(r, _)| r.y + r.h > clip.y && r.y < clip.y + clip.h)
+        .map(|(r, id)| (r, Hit::Widget(pg.id, id)))
+        .collect();
+    (hits, out.height)
 }
 
 fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
@@ -394,6 +481,23 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         let color = if active { t.fg } else { t.dim };
         let label = app.tab_title(i);
         small_text(&mut chrome, small, r.x + TAB_PAD * s, ty, &label, color, close.x - r.x - TAB_PAD * s - 4.0 * s);
+        if let Some((ri, f)) = app.renaming()
+            && ri == i
+        {
+            // The label is the text being typed: show it as a field with a caret.
+            let tx = r.x + TAB_PAD * s;
+            let field = Rect::new(r.x + 4.0 * s, ty - 3.0 * s, r.w - 8.0 * s, small.height + 6.0 * s);
+            chrome.quads.push(Quad::rounded(field, t.accent.with_alpha(0.7), 4.0 * s));
+            chrome.quads.push(Quad::rounded(field.inset(line), t.surface.with_alpha(1.0), 3.0 * s));
+            if f.all_selected() {
+                chrome.quads.push(Quad::new(
+                    Rect::new(tx, ty, width(f.text()) as f32 * small.width, small.height),
+                    t.accent.with_alpha(0.35),
+                ));
+            }
+            let cx = tx + f.caret_cells() as f32 * small.width;
+            chrome.quads.push(Quad::new(Rect::new(cx, ty, (1.5 * s).round().max(1.0), small.height), t.accent));
+        }
         if hover(*r) || active {
             if hover(*close) {
                 chrome.quads.push(Quad::rounded(*close, t.hover, 4.0 * s));
@@ -416,20 +520,28 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         chrome.panels.push(p);
         chrome.quads.push(Quad::new(Rect::new(rail.x, rail.y, line, rail.h), t.line));
         let drawer_open = matches!(app.overlay, Some(Overlay::Theme(_)));
-        let items = RAIL_TOP.iter().chain(RAIL_BOTTOM.iter());
+        let top = rail_top(app);
+        let items = top
+            .iter()
+            .map(|(a, i, l)| (a, i.as_str(), l.as_str()))
+            .chain(RAIL_BOTTOM.iter().map(|(a, i, l)| (a, *i, *l)));
         for (a, icon, label) in items {
             let Some((r, _)) =
                 g.hits.iter().find(|(r, h)| *h == Hit::Action(*a) && contains(rail, r.x + 1.0, r.y + 1.0))
             else {
                 continue;
             };
+            if *a == Action::PluginWidget(0) {
+                let ly = r.y - (RAIL_DIVIDER / 2.0 + 1.0) * s;
+                chrome.quads.push(Quad::new(Rect::new(rail.x + 12.0 * s, ly, rail.w - 24.0 * s, line), t.line.with_alpha(t.line.a.max(0.15))));
+            }
             let on = *a == Action::ThemeDrawer && drawer_open;
             if on {
                 chrome.quads.push(Quad::rounded(*r, t.accent.with_alpha(0.18), 6.0 * s));
             } else if hover(*r) {
                 chrome.quads.push(Quad::rounded(*r, t.hover, 6.0 * s));
             }
-            let color = if on || hover(*r) { t.fg } else { t.dim };
+            let color = if on || hover(*r) { t.fg } else { t.chrome };
             let iw = width(icon) as f32 * cell.width;
             big_text(&mut chrome, cell, r.x + ((r.w - iw) / 2.0).round(), r.y + 3.0 * s, icon, color);
             let lw = width(label) as f32 * small.width;
@@ -484,6 +596,14 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
 
     // ---- magnify: blur what is behind, dim it, draw the pane above ----
     if let Some(m) = &g.magnify {
+        // The empty slot would show the bare wallpaper, brighter than the glass panes around
+        // it: fill it with the same glass so it is blurred and dimmed like them.
+        let mut hole = Layer::default();
+        let mut p = Panel::new(m.slot, t.k.radius * s, t.k.tint, t.k.opacity);
+        p.border = t.line;
+        p.border_width = line;
+        hole.panels.push(p);
+        scene.layers.push(hole);
         scene.blur = Some(Blur { at: scene.layers.len(), radius: 6.0 * s });
         let mut back = Layer::default();
         let mut dim = Panel::new(g.window, 0.0, Rgba::new(0.0, 0.0, 0.0, 1.0), 0.28);
@@ -506,6 +626,16 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
             scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
         }
         scene.layers.extend(drawer::draw(app, ed, r, &t, cell, small, s));
+    }
+
+    // ---- keybindings ----
+    if let Some(Overlay::Keys) = &app.overlay {
+        let win = Window { width: g.window.w, height: g.window.h, scale: s, cell, small };
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        let l = keys::layout(app, g.workspace, &win);
+        scene.layers.extend(keys::draw(&l, &t, &win));
     }
 
     // ---- search all panes ----
@@ -576,7 +706,11 @@ fn draw_pane_with_chrome(
     small: CellMetrics,
     s: f32,
 ) -> pane::PaneOut {
-    let Some(pane) = app.panes.get(&pg.id) else { return pane::PaneOut::default() };
+    let term = app.panes.get(&pg.id);
+    let widget = app.widgets.get(&pg.id);
+    if term.is_none() && widget.is_none() {
+        return pane::PaneOut::default();
+    }
     let line = (1.0 * s).round().max(1.0);
     let mut head = Layer::default();
     let mut panel =
@@ -606,14 +740,43 @@ fn draw_pane_with_chrome(
         bw,
     );
     x = badge.x + badge.w + (8.0 * s).round();
-    x = small_text(&mut head, small, x, ty, "›_", t.dim, 3.0 * small.width) + small.width;
+    let icon = if term.is_some() { "›_".to_string() } else { app.widget_icon(pg.id) };
+    if !pg.collapsed {
+        x = small_text(&mut head, small, x, ty, &icon, t.dim, 3.0 * small.width) + small.width;
+    }
+    if let Some(wp) = widget
+        && matches!(wp.source, tb_app::Source::Plugin(_))
+    {
+        // Plugin panes show a status dot: running / starting / crashed.
+        let color = match wp.status {
+            tb_app::WidgetStatus::Running => t.ok,
+            tb_app::WidgetStatus::Crashed(_) => t.err,
+            _ => t.dim,
+        };
+        let d = (7.0 * s).round();
+        head.quads.push(Quad::rounded(Rect::new(x, h.y + ((h.h - d) / 2.0).round(), d, d), color, d / 2.0));
+        x += d + (6.0 * s).round();
+    }
     let chip = chip_of(app, pg, small, s);
     let buttons_x =
         chip.as_ref().map(|c| c.0.x).unwrap_or_else(|| pg.buttons.iter().map(|(_, r)| r.x).fold(h.x + h.w, f32::min))
             - 6.0 * s;
-    let title = pane.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "zsh".into());
-    x = small_text(&mut head, small, x, ty, &title, if focused { t.fg } else { t.dim }, buttons_x - x);
-    if let Some(cwd) = &pane.cwd {
+    let title = match (term, widget) {
+        (Some(pane), _) => pane.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "zsh".into()),
+        _ => app.widget_title(pg.id).unwrap_or_default(),
+    };
+    if pg.collapsed {
+        // A strip has room for one thing: what the widget says right now.
+        if let Some(wp) = widget {
+            let sum = wp.display_view().summary();
+            if buttons_x - x > 4.0 * small.width {
+                small_text(&mut head, small, x, ty, &sum, if focused { t.fg } else { t.accent }, buttons_x - x);
+            }
+        }
+    } else {
+        x = small_text(&mut head, small, x, ty, &title, if focused { t.fg } else { t.dim }, buttons_x - x);
+    }
+    if let Some(cwd) = term.and_then(|p| p.cwd.as_ref()) {
         let c = short_path(cwd);
         if !title.contains(&c) && buttons_x - x > 6.0 * small.width {
             small_text(&mut head, small, x + small.width, ty, &c, t.dim, buttons_x - x - small.width);
@@ -624,8 +787,8 @@ fn draw_pane_with_chrome(
         if hovered {
             head.quads.push(Quad::rounded(*r, t.hover, 4.0 * s));
         }
-        let auto = pane.ui.auto_fold;
-        let searching = pane.ui.search.open;
+        let auto = term.is_some_and(|p| p.ui.auto_fold);
+        let searching = term.is_some_and(|p| p.ui.search.open);
         let (icon, on) = match (b, magnified) {
             (PaneButton::Magnify, false) => ("⤢", false),
             (PaneButton::Magnify, true) => ("⤡", false),
@@ -637,16 +800,26 @@ fn draw_pane_with_chrome(
         };
         let iw = width(icon) as f32 * small.width;
         let ix = r.x + ((r.w - iw) / 2.0).round();
-        let color = if on { t.accent } else if hovered { t.fg } else { t.dim };
+        let color = if on { t.accent } else if hovered { t.fg } else { t.chrome };
         small_text(&mut head, small, ix, ty, icon, color, r.w);
     }
     if let Some(c) = &chip {
         find::draw_chip(&mut head, c, app.pointer, small, s, t);
     }
 
+    if pg.collapsed {
+        return pane::PaneOut { layers: vec![head], max_scroll: 0.0, screen_origin: None };
+    }
+    if let Some(wp) = widget {
+        let vctx = viewdraw::ViewCtx { t, cell, small, scale: s, pointer: app.pointer };
+        let v = viewdraw::draw(&wp.display_view(), pg.body, wp.scroll, &vctx);
+        let mut layers = vec![head];
+        layers.extend(v.layers);
+        return pane::PaneOut { layers, max_scroll: wp.max_scroll, screen_origin: None };
+    }
     let area = area_of(pg, cell, small, s);
     let ctx = pane_ctx(app, pg.id, focused);
-    let mut out = pane::draw_pane(pane, &area, &ctx, t);
+    let mut out = pane::draw_pane(term.expect("a terminal pane"), &area, &ctx, t);
     out.layers.insert(0, head);
     out
 }

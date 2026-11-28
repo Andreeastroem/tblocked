@@ -81,3 +81,17 @@ Notes (Phase 3):
 - The `cat` rows above vary between 1.45 and 1.98 s between runs; the slow ones are each binary's first run, before the 100 MB file is cached. Alternating runs with the Phase 2 build (6d8ebfa): 1.45–1.46 s vs 1.45–1.49 s.
 - 10 threads vs 8: idle macOS dispatch workqueue threads; tblocked's own threads are unchanged.
 - Search over a full pane (16 MB, 207k lines): 2–12 ms on the worker thread; line filter 2 ms (`cargo test --release -p tb-app timing -- --ignored --nocapture`).
+
+### 2026-11-28 · 72e46e8+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| 5 built-in widgets visible (6–26 s) | 133 MB | 1.7% | 0.0/s | |
+| same 5 widgets in a hidden tab | | 0.4% | 0.1/s | |
+
+### 2026-11-28 · 72e46e8+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| 5 built-in widgets visible (6–26 s) | 51 MB | 1.5% | 4.2/s | |
+| same 5 widgets in a hidden tab | | 0.0% | 3.5/s | |

@@ -213,13 +213,16 @@ impl Main {
         }
         let (frames, bytes, io_wakes, blocks, frozen, panes) = match &self.running {
             Some(r) => {
-                let t = r.app.focused_pane().term();
+                let (blocks, frozen) = match r.app.terminal_pane() {
+                    Some(p) => (p.term().session.blocks.len(), p.term().session.frozen_heap_bytes()),
+                    None => (0, 0),
+                };
                 (
                     r.renderer.frames,
                     r.app.counters.bytes_read.load(Ordering::Relaxed),
                     r.app.counters.io_wakes.load(Ordering::Relaxed),
-                    t.session.blocks.len(),
-                    t.session.frozen_heap_bytes(),
+                    blocks,
+                    frozen,
                     r.app.panes.len(),
                 )
             }
@@ -451,7 +454,9 @@ impl ApplicationHandler<Wake> for Main {
         let mut history = std::mem::take(&mut app.history);
         for cmd in &self.args.run {
             // Queued: one per prompt, starting at the shell's first.
-            app.focused_pane_mut().run_command(cmd, &mut history);
+            if app.terminal_pane().is_some() {
+                app.focused_pane_mut().run_command(cmd, &mut history);
+            }
         }
         app.history = history;
         r.relayout();
@@ -464,7 +469,8 @@ impl ApplicationHandler<Wake> for Main {
         self.wake_pending.store(false, Ordering::Release);
         let Some(r) = &mut self.running else { return };
         let mut dirty = r.app.poll();
-        if r.app.focused_pane().idle_at_prompt() && !self.args.then.is_empty() {
+        let idle = r.app.terminal_pane().is_some_and(|p| p.idle_at_prompt());
+        if idle && !self.args.then.is_empty() {
             for a in std::mem::take(&mut self.args.then) {
                 // Each action sees the layout the previous one left (scroll targets, hits).
                 r.app.dispatch(a);
@@ -472,7 +478,7 @@ impl ApplicationHandler<Wake> for Main {
             }
             dirty = true;
         }
-        if r.app.focused_pane().idle_at_prompt()
+        if idle
             && let Some(text) = self.args.typed.take()
         {
             for c in text.chars() {
@@ -616,6 +622,10 @@ impl log::Log for StderrLog {
 }
 
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("plugin") {
+        std::process::exit(tb_plugin::cli::run(&argv[1..]));
+    }
     let level = match std::env::var("TBLOCKED_LOG").as_deref() {
         Ok("debug") => log::LevelFilter::Debug,
         Ok("info") => log::LevelFilter::Info,

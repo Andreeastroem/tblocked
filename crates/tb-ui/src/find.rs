@@ -38,7 +38,7 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
     let row_h = (m.height + 10.0 * sc).round();
     let full = screen.is_some();
     let h = pad + row_h + if full { 0.0 } else { 6.0 * sc + row_h } + pad;
-    let rect = Rect::new(clip.x, clip.y, clip.w, h.round());
+    let mut rect = Rect::new(clip.x, clip.y, clip.w, h.round());
     let mut controls: Vec<Control<SearchPart>> = Vec::new();
     let gap = (4.0 * sc).round();
     let y1 = rect.y + pad;
@@ -87,16 +87,21 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
         toggles.push((SearchPart::Only, Rect::default(), "only matching".into(), q.only));
     }
     let min_field = 14.0 * m.width;
-    // Drop optional toggles (only, then scope) until the field gets its minimum width.
+    // Drop optional toggles (only, then scope) until the field gets its minimum width; what
+    // was dropped is behind a `⋯` button, which opens a row of its own.
     let need = |ts: &[Control<SearchPart>]| ts.iter().map(|t| label_w(m, sc, &t.2) + gap).sum::<f32>();
-    while toggles.len() > 2 && right - x0 - need(&toggles) - gap < min_field {
+    let more_w = label_w(m, sc, "⋯") + gap;
+    let mut dropped: Vec<Control<SearchPart>> = Vec::new();
+    while toggles.len() > 2 && right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w } < min_field {
         let drop_scope = matches!(toggles.last().map(|t| t.0), Some(SearchPart::Scope(_)));
-        toggles.pop();
+        dropped.insert(0, toggles.pop().unwrap());
         if drop_scope {
-            toggles.truncate(2);
+            while toggles.len() > 2 {
+                dropped.insert(0, toggles.pop().unwrap());
+            }
         }
     }
-    let field_w = (right - x0 - need(&toggles) - gap).max(4.0 * m.width);
+    let field_w = (right - x0 - need(&toggles) - gap - if dropped.is_empty() { 0.0 } else { more_w }).max(4.0 * m.width);
     let field = Rect::new(x0, y1, field_w, bh);
     let mut x = x0 + field_w + gap;
     for (p, _, l, on) in toggles {
@@ -108,11 +113,31 @@ pub(crate) fn bar_layout(pane: &TerminalPane, s: &Session, clip: Rect, m: CellMe
             x += gap;
         }
     }
+    // The extra row (when open) sits between the search row and the filter row.
+    let mut next_y = y1 + bh + 6.0 * sc;
+    if !dropped.is_empty() {
+        let w = label_w(m, sc, "⋯");
+        controls.push((SearchPart::More, Rect::new(x, y1, w, bh), "⋯".into(), q.more));
+        if q.more {
+            let mut dx = x0;
+            for (p, _, l, on) in dropped {
+                let w = label_w(m, sc, &l);
+                let seg = matches!(p, SearchPart::Scope(_));
+                controls.push((p, Rect::new(dx, next_y, w, bh), l, on));
+                dx += w + if seg { 0.0 } else { gap };
+                if matches!(p, SearchPart::Scope(Scope::Output)) {
+                    dx += gap;
+                }
+            }
+            next_y += bh + 6.0 * sc;
+            rect.h = (rect.h + bh + 6.0 * sc).round();
+        }
+    }
 
     // Row 2: FILTER  all | ✗ failed | ✓ ok   slow > 1s   dir: …        showing X of Y · clear
     let (mut filter_label, mut summary) = (None, None);
     if !full {
-        let y2 = y1 + bh + 6.0 * sc;
+        let y2 = next_y;
         let ty = y2 + ((bh - m.height) / 2.0).round();
         filter_label = Some((x0, ty));
         let mut x = x0 + (7.0 * m.width).round();

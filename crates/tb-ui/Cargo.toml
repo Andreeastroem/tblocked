@@ -11,6 +11,8 @@ tb-scene.workspace = true
 tb-term.workspace = true
 tb-layout.workspace = true
 tb-config.workspace = true
+tb-plugin.workspace = true
+tb-widgets.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]

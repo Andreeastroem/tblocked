@@ -9,11 +9,14 @@ pub mod blocks;
 pub mod field;
 pub mod geom;
 pub mod input;
+pub mod keyhelp;
 pub mod keys;
 pub mod session;
+pub mod tablesort;
 pub mod terminal;
 pub mod theme_edit;
 pub mod view;
+pub mod widgets;
 pub mod worker;
 
 use std::collections::HashMap;
@@ -24,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use crate::field::{Edit, Field};
 use tb_config::{Config, ThemeConfig, Tokens};
 use tb_editor::History;
 use tb_io::Io;
@@ -38,6 +42,7 @@ pub use geom::{
 };
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
 pub use terminal::{Counters, InputMode, TerminalPane};
+pub use widgets::{Source, Status as WidgetStatus, WidgetPane};
 pub use theme_edit::{ColorField, SliderField, ThemeEditor, ThemeHit};
 
 /// `~/…` for paths under home.
@@ -94,6 +99,8 @@ pub struct Tab {
     pub tree: Tree,
     pub focused: PaneId,
     pub magnify: Option<Magnify>,
+    /// A name the user gave the tab (double-click it or `rename_tab`); beats the automatic label.
+    pub name: Option<String>,
 }
 
 /// App-level layers (ARCHITECTURE §7.1): one slot, so "one overlay at a time" (§14.2)
@@ -102,6 +109,8 @@ pub struct Tab {
 pub enum Overlay {
     Theme(ThemeEditor),
     SearchAll(AllSearch),
+    /// The keybindings list.
+    Keys,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +154,17 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub panes: HashMap<PaneId, TerminalPane>,
+    /// Built-in and plugin widget panes (same split tree, no shell).
+    pub widgets: HashMap<PaneId, WidgetPane>,
+    /// Installed widget plugins (rail and palette).
+    pub plugin_widgets: Vec<tb_plugin::manifest::Plugin>,
+    collector: tb_widgets::Collector,
+    kind_due: HashMap<tb_widgets::Kind, Instant>,
+    git_tx: std::sync::mpsc::Sender<tb_widgets::GitInfo>,
+    git_rx: Receiver<tb_widgets::GitInfo>,
+    git_busy: bool,
+    /// The terminal pane focused last: what the git widget follows, and where plugins `run`.
+    last_terminal: PaneId,
     next_id: PaneId,
     pub overlay: Option<Overlay>,
     pub config: Config,
@@ -170,6 +190,7 @@ pub struct App {
     grid: GridSize,
     drag: Option<Drag>,
     last_click: Option<(Instant, Hit)>,
+    renaming: Option<(usize, Field)>,
     pub pointer: (f32, f32),
     held: Option<MouseButton>,
     last_cell: Option<(PaneId, (u16, u16))>,
@@ -178,7 +199,13 @@ pub struct App {
     pub quit: bool,
     session_save_at: Option<Instant>,
     config_reload_at: Option<Instant>,
+    /// Plugin files changed (kqueue tree watcher); reload after a debounce.
+    plugins_flag: Arc<AtomicBool>,
+    plugins_reload_at: Option<Instant>,
+    _plugin_watcher: Option<tb_platform::watch::TreeWatcher>,
     theme_write_at: Option<Instant>,
+    /// The text size changed from the keyboard: write it to config.toml with the next save.
+    font_dirty: bool,
     worker: worker::Worker,
     /// The block under the pointer (its header shows its buttons).
     pub hover: Option<(PaneId, u64)>,
@@ -258,12 +285,31 @@ impl App {
         });
 
         let wake_for_worker = wake.clone();
+        let (git_tx, git_rx) = std::sync::mpsc::channel();
+        let plugins_flag = Arc::new(AtomicBool::new(false));
+        let plugin_watcher = {
+            let (flag, wake) = (plugins_flag.clone(), wake.clone());
+            tb_platform::watch::TreeWatcher::new(&tb_plugin::plugins_dir(), move || {
+                flag.store(true, Ordering::Release);
+                wake();
+            })
+            .map_err(|e| log::warn!("plugin hot reload unavailable: {e}"))
+            .ok()
+        };
         let mut app = App {
             io,
             wake,
             tabs: Vec::new(),
             active: 0,
             panes: HashMap::new(),
+            widgets: HashMap::new(),
+            plugin_widgets: Vec::new(),
+            collector: tb_widgets::Collector::new(),
+            kind_due: HashMap::new(),
+            git_tx,
+            git_rx,
+            git_busy: false,
+            last_terminal: 0,
             next_id: 1,
             overlay: None,
             config,
@@ -285,6 +331,7 @@ impl App {
             grid: opts.grid,
             drag: None,
             last_click: None,
+            renaming: None,
             pointer: (0.0, 0.0),
             held: None,
             last_cell: None,
@@ -293,11 +340,16 @@ impl App {
             quit: false,
             session_save_at: None,
             config_reload_at: None,
+            plugins_flag,
+            plugins_reload_at: None,
+            _plugin_watcher: plugin_watcher,
             theme_write_at: None,
+            font_dirty: false,
             worker: worker::Worker::new(wake_for_worker),
             hover: None,
         };
 
+        app.rescan_plugins();
         if app.config.general.restore_session
             && let Some(file) = app.session_path.as_deref().and_then(session::load)
         {
@@ -306,7 +358,7 @@ impl App {
         if app.tabs.is_empty() {
             let home = app.home.clone();
             let id = app.spawn(&home)?;
-            app.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None });
+            app.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None, name: None });
         }
         Ok(app)
     }
@@ -315,6 +367,11 @@ impl App {
         for t in &file.tabs {
             let mut failed = false;
             let tree = Tree::from_spec(&t.root, &mut |leaf: &LeafSpec| {
+                match (leaf.kind.as_str(), leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name), leaf.plugin.as_deref()) {
+                    ("widget", Some(k), _) => return self.make_widget(Source::Builtin(k)),
+                    ("plugin", _, Some(n)) => return self.make_widget(Source::Plugin(n.to_string())),
+                    _ => {}
+                }
                 let cwd = leaf.cwd.as_deref().map(|c| session::expand(c, &self.home)).filter(|p| p.is_dir());
                 let cwd = cwd.unwrap_or_else(|| self.home.clone());
                 match self.spawn(&cwd) {
@@ -336,7 +393,7 @@ impl App {
             }
             let leaves = tree.leaves();
             let focused = leaves.get(t.focused).copied().unwrap_or(leaves[0]);
-            self.tabs.push(Tab { tree, focused, magnify: None });
+            self.tabs.push(Tab { tree, focused, magnify: None, name: t.name.clone().filter(|n| !n.is_empty()) });
         }
         self.active = file.active.min(self.tabs.len().saturating_sub(1));
     }
@@ -354,6 +411,7 @@ impl App {
         let pane = TerminalPane::spawn(id, self.grid, cwd, &ctx)?;
         log::info!("pane {id}: shell pid {}", pane.shell_pid());
         self.panes.insert(id, pane);
+        self.last_terminal = id;
         Ok(id)
     }
 
@@ -367,13 +425,38 @@ impl App {
         self.tab().focused
     }
 
+    /// The focused terminal; when a widget has focus, the terminal focused last.
+    /// Panics only if there is no terminal at all; use [`App::terminal_pane`] where that can
+    /// happen (a tab can hold only widgets).
     pub fn focused_pane(&self) -> &TerminalPane {
-        &self.panes[&self.focused_id()]
+        self.terminal_pane().expect("no terminal pane")
+    }
+
+    /// The focused terminal; with a widget focused, the terminal focused last, else any.
+    pub fn terminal_pane(&self) -> Option<&TerminalPane> {
+        self.panes
+            .get(&self.focused_id())
+            .or_else(|| self.panes.get(&self.last_terminal))
+            .or_else(|| self.tab().tree.leaves().iter().find_map(|id| self.panes.get(id)))
+            .or_else(|| self.panes.values().next())
     }
 
     pub fn focused_pane_mut(&mut self) -> &mut TerminalPane {
-        let id = self.focused_id();
+        let id = [self.focused_id(), self.last_terminal]
+            .into_iter()
+            .find(|id| self.panes.contains_key(id))
+            .or_else(|| self.panes.keys().next().copied())
+            .expect("no terminal pane");
         self.panes.get_mut(&id).unwrap()
+    }
+
+    /// `last_terminal` must name a live terminal (or 0 when there is none).
+    fn fix_last_terminal(&mut self) {
+        if self.panes.contains_key(&self.last_terminal) {
+            return;
+        }
+        let in_tab = self.tab().tree.leaves().into_iter().find(|id| self.panes.contains_key(id));
+        self.last_terminal = in_tab.or_else(|| self.panes.keys().next().copied()).unwrap_or(0);
     }
 
     pub fn home(&self) -> &Path {
@@ -384,9 +467,36 @@ impl App {
         self.config_path.as_deref()
     }
 
-    /// A tab's label: the title or cwd of its focused pane.
+    /// A tab's label. Its given name if it has one (or what is being typed while it is
+    /// renamed); otherwise the title of a terminal in it (the focused one first), then
+    /// `+N` for the other panes, e.g. `zsh ~ +2` (FEATURES §17).
     pub fn tab_title(&self, i: usize) -> String {
-        let Some(p) = self.tabs.get(i).and_then(|t| self.panes.get(&t.focused)) else { return String::new() };
+        if let Some((ri, f)) = &self.renaming
+            && *ri == i
+        {
+            return f.text().to_string();
+        }
+        let Some(tab) = self.tabs.get(i) else { return String::new() };
+        if let Some(n) = tab.name.as_deref().filter(|n| !n.is_empty()) {
+            return n.to_string();
+        }
+        let leaves = tab.tree.leaves();
+        let base = if self.panes.contains_key(&tab.focused) {
+            self.pane_label(tab.focused)
+        } else if let Some(t) = leaves.iter().find(|id| self.panes.contains_key(id)) {
+            self.pane_label(*t)
+        } else {
+            self.widget_tab_title(tab).unwrap_or_default()
+        };
+        match leaves.len() {
+            0 | 1 => base,
+            n => format!("{base} +{}", n - 1),
+        }
+    }
+
+    /// The title of a terminal pane, or its folder.
+    fn pane_label(&self, id: PaneId) -> String {
+        let Some(p) = self.panes.get(&id) else { return String::new() };
         if let Some(t) = p.title.as_deref().filter(|t| !t.is_empty()) {
             return t.to_string();
         }
@@ -394,6 +504,43 @@ impl App {
             Some(c) if c == self.home => "~".into(),
             Some(c) => c.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
             None => "terminal".into(),
+        }
+    }
+
+    /// The tab being renamed and its text field.
+    pub fn renaming(&self) -> Option<(usize, &Field)> {
+        self.renaming.as_ref().map(|(i, f)| (*i, f))
+    }
+
+    /// Start renaming tab `i`: the field begins with what the tab shows now.
+    pub fn start_rename(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.renaming = None;
+        let current = self.tabs[i].name.clone().unwrap_or_else(|| {
+            let t = self.tab_title(i);
+            // Without the `+N` suffix, which is not part of any name.
+            match t.rsplit_once(" +") {
+                Some((head, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => head.to_string(),
+                _ => t,
+            }
+        });
+        let mut f = Field::new(&current);
+        f.select_all();
+        self.renaming = Some((i, f));
+    }
+
+    /// Finish renaming. `keep`: Enter (an empty name goes back to the automatic label);
+    /// otherwise Esc, which drops the edit.
+    pub fn end_rename(&mut self, keep: bool) {
+        if let Some((i, f)) = self.renaming.take()
+            && keep
+            && let Some(tab) = self.tabs.get_mut(i)
+        {
+            let n = f.text().trim();
+            tab.name = (!n.is_empty()).then(|| n.to_string());
+            self.layout_changed();
         }
     }
 
@@ -410,6 +557,7 @@ impl App {
 
     /// Take a new layout from `tb-ui`: resize the visible panes' PTYs.
     pub fn set_geometry(&mut self, g: Geometry) {
+        self.widgets_geometry(&g);
         for pg in &g.panes {
             if let Some(p) = self.panes.get_mut(&pg.id) {
                 p.resize(pg.grid);
@@ -445,12 +593,65 @@ impl App {
     // ------------------------------------------------------------ actions
 
     pub fn dispatch(&mut self, action: Action) -> bool {
+        // Block and search actions belong to terminal panes (⌘F in widgets comes later).
+        let terminal_only = matches!(
+            action,
+            Action::ClearBlocks
+                | Action::Search
+                | Action::FindNext
+                | Action::FindPrev
+                | Action::FoldBlock
+                | Action::AutoFold
+                | Action::FilterLines
+                | Action::SelectPrevBlock
+                | Action::SelectNextBlock
+        );
+        if terminal_only && !self.panes.contains_key(&self.focused_id()) {
+            return false;
+        }
         match action {
+            Action::Widget(k) => self.open_widget(Source::Builtin(k)),
+            Action::WidgetTab(k) => {
+                let id = self.make_widget(Source::Builtin(k));
+                self.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None, name: None });
+                self.active = self.tabs.len() - 1;
+                self.layout_changed();
+            }
+            Action::PluginWidget(i) => match self.plugin_widgets.get(i as usize) {
+                Some(p) => {
+                    let name = p.manifest.name.clone();
+                    self.open_widget(Source::Plugin(name));
+                }
+                None => return false,
+            },
+            Action::RenameTab => self.start_rename(self.active),
+            Action::FontBigger | Action::FontSmaller | Action::FontReset => {
+                let cur = self.config.general.font_size;
+                let next = match action {
+                    Action::FontBigger => cur + 1.0,
+                    Action::FontSmaller => cur - 1.0,
+                    _ => Config::default().general.font_size,
+                }
+                .round()
+                .clamp(6.0, 48.0);
+                // Say what size it is now, like a browser's zoom badge (one toast, replaced).
+                let base = Config::default().general.font_size;
+                self.toasts.retain(|t| !t.text.starts_with("text size"));
+                self.toast(format!("text size {next:.0} pt · {:.0}%", next / base * 100.0), false);
+                if next != cur {
+                    self.config.general.font_size = next;
+                    self.config_changed = true;
+                    if self.config_path.is_some() {
+                        self.font_dirty = true;
+                        self.theme_write_at = Some(Instant::now() + THEME_WRITE_DELAY);
+                    }
+                }
+            }
             Action::NewTab => {
                 let cwd = self.focused_cwd();
                 match self.spawn(&cwd) {
                     Ok(id) => {
-                        self.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None });
+                        self.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None, name: None });
                         self.active = self.tabs.len() - 1;
                         self.layout_changed();
                     }
@@ -503,6 +704,12 @@ impl App {
                 let id = self.focused_id();
                 self.toggle_magnify(id);
             }
+            Action::Keys => {
+                self.overlay = match &self.overlay {
+                    Some(Overlay::Keys) => None,
+                    _ => Some(Overlay::Keys),
+                };
+            }
             Action::ThemeDrawer => {
                 self.overlay = match &self.overlay {
                     Some(Overlay::Theme(_)) => None,
@@ -552,13 +759,17 @@ impl App {
     }
 
     fn focused_cwd(&self) -> PathBuf {
-        self.panes.get(&self.focused_id()).and_then(|p| p.cwd.clone()).unwrap_or_else(|| self.home.clone())
+        let id = if self.panes.contains_key(&self.focused_id()) { self.focused_id() } else { self.last_terminal };
+        self.panes.get(&id).and_then(|p| p.cwd.clone()).unwrap_or_else(|| self.home.clone())
     }
 
     fn focus(&mut self, pane: PaneId) {
         let t = &mut self.tabs[self.active];
         if t.tree.contains(pane) {
             t.focused = pane;
+            if self.panes.contains_key(&pane) {
+                self.last_terminal = pane;
+            }
         }
     }
 
@@ -601,7 +812,7 @@ impl App {
     /// FEATURES §2; the last pane of a tab closes the tab; the last tab quits.
     pub fn close_pane(&mut self, pane: PaneId) {
         let Some(ti) = self.tabs.iter().position(|t| t.tree.contains(pane)) else { return };
-        if self.tabs.len() == 1 && self.panes.len() == 1 {
+        if self.tabs.len() == 1 && self.panes.len() + self.widgets.len() == 1 {
             // The last pane: quit. State stays valid until the window goes away.
             self.quit = true;
             return;
@@ -634,12 +845,15 @@ impl App {
             Removed::NotFound => {}
         }
         self.panes.remove(&pane);
+        self.widgets.remove(&pane);
+        self.fix_last_terminal();
         self.worker.cancel_pane(pane);
         self.last_cell = None;
         self.layout_changed();
     }
 
     pub fn close_tab(&mut self, i: usize) {
+        self.renaming = None;
         if i >= self.tabs.len() {
             return;
         }
@@ -650,7 +864,12 @@ impl App {
         let tab = self.tabs.remove(i);
         for p in tab.tree.leaves() {
             self.panes.remove(&p);
+            self.widgets.remove(&p);
         }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        self.fix_last_terminal();
         if self.active > i || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -684,12 +903,69 @@ impl App {
     fn write_theme(&mut self) {
         let Some(path) = self.config_path.clone() else { return };
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        match tb_config::with_theme(&old, &self.config.theme) {
+        let themed = tb_config::with_theme(&old, &self.config.theme).and_then(|t| {
+            if std::mem::take(&mut self.font_dirty) { tb_config::with_font_size(&t, self.config.general.font_size) } else { Ok(t) }
+        });
+        match themed {
             Ok(text) => match tb_config::write_atomic(&path, text.as_bytes()) {
                 Ok(()) => self.last_written = Some(text),
                 Err(e) => self.toast(format!("cannot write {}: {e}", path.display()), true),
             },
             Err(e) => self.toast(format!("config.toml has a syntax error; theme not saved: {e}"), true),
+        }
+    }
+
+    /// Keyboard use of the theme drawer: Tab / ⇧Tab move between its controls, ←/→ nudge a
+    /// slider (⇧ ×10), ↩ / Space press the focused control. None if not consumed.
+    fn drawer_key(&mut self, key: &Key, mods: &Mods) -> Option<bool> {
+        let Some(Overlay::Theme(ed)) = &self.overlay else { return None };
+        if mods.cmd || mods.ctrl || ed.editing.is_some() {
+            return None;
+        }
+        let focus = ed.focus;
+        let controls: Vec<(Rect, ThemeHit)> = self
+            .geometry
+            .hits
+            .iter()
+            .filter_map(|(r, h)| if let Hit::Theme(t) = h { Some((*r, *t)) } else { None })
+            .collect();
+        let at = focus.and_then(|f| controls.iter().position(|(_, h)| *h == f));
+        match key {
+            Key::Tab => {
+                if controls.is_empty() {
+                    return None;
+                }
+                let n = controls.len();
+                let next = match (at, mods.shift) {
+                    (None, false) => 0,
+                    (None, true) => n - 1,
+                    (Some(i), false) => (i + 1) % n,
+                    (Some(i), true) => (i + n - 1) % n,
+                };
+                if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+                    ed.focus = Some(controls[next].1);
+                }
+                Some(true)
+            }
+            Key::Left | Key::Right if focus.is_some() => {
+                let ThemeHit::Slider(f) = focus? else { return Some(true) };
+                let (.., step) = f.range();
+                let d = if *key == Key::Right { step } else { -step } * if mods.shift { 10.0 } else { 1.0 };
+                let mut theme = self.config.theme.clone();
+                let v = f.get(&theme) + d;
+                f.set(&mut theme, v);
+                theme.mark_edited();
+                self.set_theme(theme, true);
+                Some(true)
+            }
+            Key::Enter | Key::Space if focus.is_some() => {
+                let (rect, hit) = at.map(|i| controls[i])?;
+                match hit {
+                    ThemeHit::Slider(_) => Some(true),
+                    h => Some(self.theme_hit(h, rect)),
+                }
+            }
+            _ => None,
         }
     }
 
@@ -703,8 +979,14 @@ impl App {
             ThemeHit::Close => self.overlay = None,
             ThemeHit::Preset(i) => {
                 if let Some(t) = tb_config::PRESETS.get(i).and_then(|n| tb_config::preset(n)) {
-                    // Keep the user's ghost and window opacity: presets don't define them.
-                    let mut t = ThemeConfig { suggestion_opacity: theme.suggestion_opacity, ..t };
+                    // Keep the user's ghost, chrome, drawer and window opacity: presets don't define them.
+                    let mut t = ThemeConfig {
+                        suggestion_opacity: theme.suggestion_opacity,
+                        chrome_text: theme.chrome_text,
+                        dim_text: theme.dim_text,
+                        drawer_opacity: theme.drawer_opacity,
+                        ..t
+                    };
                     t.background.opacity = theme.background.opacity;
                     theme = t;
                 }
@@ -718,6 +1000,13 @@ impl App {
                     ed.editing = Some((f, f.get(&theme).to_string()[1..].to_string()));
                 }
             }
+            ThemeHit::Section(i) => {
+                if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+                    let c = &mut ed.collapsed[i.min(3)];
+                    *c = !*c;
+                }
+                return true;
+            }
             ThemeHit::Slider(f) => {
                 self.drag = Some(Drag::Slider { field: f, track: rect });
                 f.set_frac(&mut theme, (self.pointer.0 - rect.x) / rect.w.max(1.0));
@@ -730,7 +1019,7 @@ impl App {
 
     /// Keys while a colour is being typed. Returns None if not consumed.
     fn color_key(&mut self, key: &Key, text: Option<&str>, mods: &Mods) -> Option<bool> {
-        let Some(Overlay::Theme(ThemeEditor { editing: Some((field, buf)) })) = &mut self.overlay else { return None };
+        let Some(Overlay::Theme(ThemeEditor { editing: Some((field, buf)), .. })) = &mut self.overlay else { return None };
         let field = *field;
         if mods.cmd {
             return None;
@@ -801,12 +1090,30 @@ impl App {
 
     /// The routing algorithm of ARCHITECTURE §7.3.
     fn key(&mut self, key: Key, text: Option<String>, mods: Mods) -> bool {
+        // 0. Renaming a tab takes every key.
+        if let Some((_, f)) = &mut self.renaming {
+            match key {
+                Key::Enter => self.end_rename(true),
+                Key::Escape => self.end_rename(false),
+                _ => {
+                    let _ = f.key(&key, text.as_deref(), &mods) != Edit::Ignored;
+                }
+            }
+            return true;
+        }
         // 1. The overlay.
         if let Some(r) = self.color_key(&key, text.as_deref(), &mods) {
             return r;
         }
         if let Some(r) = self.all_key(&key, text.as_deref(), &mods) {
             return r;
+        }
+        if let Some(r) = self.drawer_key(&key, &mods) {
+            return r;
+        }
+        // The keys list is a modal: other plain keys don't reach the pane behind it.
+        if matches!(self.overlay, Some(Overlay::Keys)) && key != Key::Escape && !mods.cmd {
+            return false;
         }
         if key == Key::Escape && self.overlay.is_some() && !mods.cmd {
             self.overlay = None;
@@ -822,6 +1129,9 @@ impl App {
         }
         // 4. The focused pane.
         let id = self.tabs[self.active].focused;
+        if self.widgets.contains_key(&id) {
+            return self.widget_key(id, &key, &mods);
+        }
         let home = self.home.clone();
         let Some(p) = self.panes.get_mut(&id) else { return false };
         if mods.cmd {
@@ -886,7 +1196,16 @@ impl App {
             Some((_, Hit::Block(p, b, _))) => Some((p, b)),
             _ => None,
         };
-        let hover_changed = hover != self.hover;
+        // Widget panes have hover too (tooltips, highlights, buttons): redraw on every move
+        // over one, not at the next sampling tick.
+        let over_widget = self.geometry.panes.iter().any(|pg| {
+            self.widgets.contains_key(&pg.id)
+                && pos.0 >= pg.rect.x
+                && pos.1 >= pg.rect.y
+                && pos.0 < pg.rect.x + pg.rect.w
+                && pos.1 < pg.rect.y + pg.rect.h
+        });
+        let hover_changed = hover != self.hover || over_widget;
         self.hover = hover;
         // Mouse reporting to the pane under the pointer, when the cell changes.
         let Some(pane) = self.pane_under(pos).filter(|p| *p == self.focused_id()) else { return hover_changed };
@@ -916,11 +1235,18 @@ impl App {
             }
             return false;
         }
-        // Clicking outside the colour field ends typing in it.
-        if !matches!(hit, Hit::Theme(_))
-            && let Some(Overlay::Theme(ed)) = &mut self.overlay
+        // A click anywhere but on the tab being renamed keeps what was typed.
+        if let Some((ri, _)) = &self.renaming
+            && hit != Hit::Tab(*ri)
         {
-            ed.editing = None;
+            self.end_rename(true);
+        }
+        // Clicking outside the colour field ends typing in it.
+        if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+            ed.focus = None;
+            if !matches!(hit, Hit::Theme(_)) {
+                ed.editing = None;
+            }
         }
         if let Some(r) = self.block_hit(&hit, double) {
             return r;
@@ -928,6 +1254,9 @@ impl App {
         match hit {
             Hit::Tab(i) => {
                 self.active = i.min(self.tabs.len() - 1);
+                if double {
+                    self.start_rename(i);
+                }
                 true
             }
             Hit::TabClose(i) => {
@@ -937,6 +1266,11 @@ impl App {
             Hit::Action(a) => self.dispatch(a),
             Hit::PaneHeader(p) => {
                 self.focus(p);
+                // A strip is a collapsed widget: a click on it opens it full size.
+                if self.geometry.pane(p).is_some_and(|g| g.collapsed) {
+                    self.toggle_magnify(p);
+                    return true;
+                }
                 if double {
                     self.toggle_magnify(p);
                 }
@@ -981,7 +1315,15 @@ impl App {
                 true
             }
             Hit::Theme(h) => self.theme_hit(h, rect),
-            Hit::Drawer => true,
+            Hit::Drawer | Hit::Keys => true,
+            Hit::KeysBackdrop => {
+                self.overlay = None;
+                true
+            }
+            Hit::Widget(p, target) => {
+                self.focus(p);
+                self.widget_click(p, &target) || true
+            }
             // Handled by `block_hit`.
             _ => false,
         }
@@ -1005,6 +1347,10 @@ impl App {
     /// Wheel/trackpad: scrolls the pane under the pointer (macOS convention).
     fn wheel(&mut self, lines: f32, mods: Mods) -> bool {
         let Some(p) = self.pane_under(self.pointer).or(Some(self.focused_id())) else { return false };
+        if self.widgets.contains_key(&p) {
+            let line = self.geometry.small.map_or(20.0, |s| s.height);
+            return self.widget_scroll(p, lines * line * 1.5);
+        }
         let cell = self.cell_at(p, self.pointer);
         self.panes.get_mut(&p).is_some_and(|t| t.scroll(lines, cell, mods))
     }
@@ -1029,6 +1375,11 @@ impl App {
         if self.config_changed_flag.swap(false, Ordering::AcqRel) {
             self.config_reload_at = Some(Instant::now() + CONFIG_DEBOUNCE);
         }
+        if self.plugins_flag.swap(false, Ordering::AcqRel) {
+            self.plugins_reload_at = Some(Instant::now() + widgets::PLUGIN_DEBOUNCE);
+        }
+        // Plugin output and git results wake us: drain them now, not at the next timer.
+        redraw |= self.tick_widgets(Instant::now());
         if let Some(rx) = &self.history_rx
             && let Ok(entries) = rx.try_recv()
         {
@@ -1129,12 +1480,18 @@ impl App {
             .map(|t| {
                 let leaves = t.tree.leaves();
                 session::SessionTab {
+                    name: t.name.clone(),
                     focused: leaves.iter().position(|&p| p == t.focused).unwrap_or(0),
-                    root: t.tree.to_spec(&mut |id| LeafSpec {
+                    root: t.tree.to_spec(&mut |id| if let Some(w) = self.widgets.get(&id) {
+                        match &w.source {
+                            Source::Builtin(k) => LeafSpec { kind: "widget".into(), widget: Some(k.name().into()), ..Default::default() },
+                            Source::Plugin(n) => LeafSpec { kind: "plugin".into(), plugin: Some(n.clone()), ..Default::default() },
+                        }
+                    } else { LeafSpec {
                         kind: "terminal".into(),
                         cwd: self.panes.get(&id).and_then(|p| p.cwd.as_deref()).map(|c| session::contract(c, &home)),
                         ..Default::default()
-                    }),
+                    } }),
                 }
             })
             .collect();
@@ -1152,7 +1509,8 @@ impl App {
         let anim = self.tab().magnify.filter(|m| m.animating(now) || m.closing).map(|_| now + ANIMATION_TICK);
         let toast = self.toasts.iter().map(|t| t.until).min();
         let panes = self.panes.values().filter_map(|p| p.next_deadline()).min();
-        [blink, anim, toast, panes, self.config_reload_at, self.theme_write_at, self.session_save_at]
+        let widgets = self.widgets_deadline();
+        [blink, anim, toast, panes, widgets, self.config_reload_at, self.plugins_reload_at, self.theme_write_at, self.session_save_at]
             .into_iter()
             .flatten()
             .min()
@@ -1164,9 +1522,14 @@ impl App {
         for p in self.panes.values_mut() {
             redraw |= p.on_timer(now);
         }
+        redraw |= self.tick_widgets(now);
         let before = self.toasts.len();
         self.toasts.retain(|t| t.until > now);
         redraw |= self.toasts.len() != before;
+        if self.plugins_reload_at.is_some_and(|t| now >= t) {
+            self.plugins_reload_at = None;
+            redraw |= self.reload_plugins();
+        }
         if self.config_reload_at.is_some_and(|t| now >= t) {
             self.config_reload_at = None;
             self.reload_config();

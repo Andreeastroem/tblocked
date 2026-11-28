@@ -216,8 +216,14 @@ impl Tree {
 
     /// Lay the tree out in `area`, with `gap` pixels between siblings.
     pub fn place(&self, area: Rect, gap: f32) -> Placed {
+        self.place_with(area, gap, &|_| None)
+    }
+
+    /// Like [`Tree::place`], but a pane for which `fixed` gives a height keeps exactly that
+    /// height inside a stacked split (a collapsed strip); its neighbours share the rest.
+    pub fn place_with(&self, area: Rect, gap: f32, fixed: &dyn Fn(PaneId) -> Option<f32>) -> Placed {
         let mut out = Placed::default();
-        place(&self.root, area, gap, &mut Vec::new(), &mut out);
+        place(&self.root, area, gap, fixed, &mut Vec::new(), &mut out);
         out
     }
 
@@ -263,27 +269,56 @@ impl Tree {
     }
 }
 
-fn place(node: &Node, area: Rect, gap: f32, path: &mut Vec<usize>, out: &mut Placed) {
+/// The height a node needs if all of it is fixed-height strips.
+fn fixed_height(node: &Node, gap: f32, fixed: &dyn Fn(PaneId) -> Option<f32>) -> Option<f32> {
+    match node {
+        Node::Leaf(p) => fixed(*p),
+        Node::Split { dir, children } => {
+            let hs: Option<Vec<f32>> = children.iter().map(|(c, _)| fixed_height(c, gap, fixed)).collect();
+            let hs = hs?;
+            Some(match dir {
+                Dir::Row => hs.into_iter().fold(0.0, f32::max),
+                Dir::Col => hs.iter().sum::<f32>() + gap * (hs.len().saturating_sub(1)) as f32,
+            })
+        }
+    }
+}
+
+fn place(node: &Node, area: Rect, gap: f32, fixed: &dyn Fn(PaneId) -> Option<f32>, path: &mut Vec<usize>, out: &mut Placed) {
     match node {
         Node::Leaf(p) => out.panes.push((*p, area)),
         Node::Split { dir, children } => {
             let n = children.len() as f32;
             let total = if *dir == Dir::Row { area.w } else { area.h };
             let span = (total - gap * (n - 1.0)).max(0.0);
+            // Stacked children that are fixed strips keep their height; the others share the rest.
+            let fixes: Vec<Option<f32>> = if *dir == Dir::Col {
+                children.iter().map(|(c, _)| fixed_height(c, gap, fixed)).collect()
+            } else {
+                vec![None; children.len()]
+            };
+            let fixed_sum: f32 = fixes.iter().flatten().sum();
+            let flex_share: f32 = children.iter().zip(&fixes).filter(|(_, f)| f.is_none()).map(|((_, s), _)| *s).sum();
+            let flex_span = (span - fixed_sum).max(0.0);
             let mut pos = if *dir == Dir::Row { area.x } else { area.y };
             for (i, (child, share)) in children.iter().enumerate() {
+                let size = match fixes[i] {
+                    Some(h) => h,
+                    None if fixes.iter().any(Option::is_some) => share / flex_share.max(1e-6) * flex_span,
+                    None => share * span,
+                };
                 // Round to whole pixels; the last child takes what is left.
-                let end = if i + 1 == children.len() {
+                let end = if i + 1 == children.len() && fixes.iter().all(Option::is_none) {
                     if *dir == Dir::Row { area.x + area.w } else { area.y + area.h }
                 } else {
-                    (pos + share * span).round()
+                    (pos + size).round()
                 };
                 let r = match dir {
                     Dir::Row => Rect::new(pos, area.y, end - pos, area.h),
                     Dir::Col => Rect::new(area.x, pos, area.w, end - pos),
                 };
                 path.push(i);
-                place(child, r, gap, path, out);
+                place(child, r, gap, fixed, path, out);
                 path.pop();
                 if i + 1 < children.len() {
                     let rect = match dir {

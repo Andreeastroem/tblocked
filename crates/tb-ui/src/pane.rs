@@ -12,6 +12,7 @@ use tb_scene::{CellMetrics, Layer, Quad, Rect};
 use tb_term::{GridSize, Session};
 
 use crate::Tones;
+use crate::width as tb_scene_width;
 use crate::find::{Bar, bar_hits, bar_layout, draw_bar};
 use crate::list::{ListCtx, Plan};
 use crate::paint::{Painter, draw_grid};
@@ -114,7 +115,7 @@ fn arrange(pane: &TerminalPane, s: &Session, a: &PaneArea, c: &PaneCtx) -> Arran
     }
 
     let cols = a.grid.cols;
-    let editing = pane.mode == InputMode::Editing;
+    let editing = pane.mode == InputMode::Editing || pane.typing_ahead();
     let (edit_rows, caret) = pane.editor.layout(cols as usize - 2);
     let input_h = if editing { (1 + edit_rows.len()) as f32 * ch + (6.0 * sc).round() } else { 0.0 };
     let top = match &bar {
@@ -168,11 +169,25 @@ pub(crate) fn draw_pane(pane: &TerminalPane, a: &PaneArea, c: &PaneCtx, t: &Tone
         out.max_scroll = plan.geom.map_or(0.0, |g| g.max_scroll);
         out.screen_origin = plan.screen_origin;
         out.layers.extend(crate::list::draw(plan, pane, s, ar.list, a.clip, a.cell, &ar.list_ctx, c.pointer, t));
-        if pane.mode == InputMode::Editing {
+        if pane.mode == InputMode::Editing || pane.typing_ahead() {
             // The editor has the keys only when no search field or block selection does.
             let editor_focus =
                 Focus { pane: focus.pane && ui.focus == UiFocus::Editor && ui.selected.is_none(), ..focus };
             crate::input::draw_input(pane, a, editor_focus, t, ar.list, &ar.edit_rows, ar.caret, &mut out);
+            if pane.typing_ahead() {
+                // Say where the keys are going (they used to vanish into the running command).
+                let n = pane.queued_len();
+                let hint = if n > 0 {
+                    format!("{n} queued · runs after this command · click the output to type into it")
+                } else {
+                    "typing ahead: ↩ queues it · click the output to type into the program".to_string()
+                };
+                let mut l = Layer { clip: Some(a.clip), ..Default::default() };
+                let w = tb_scene_width(&hint) as f32 * a.small.width;
+                let x = (ar.list.x + ar.list.w - w).max(ar.list.x);
+                crate::small_text(&mut l, a.small, x, ar.list.y + ar.list.h + 6.0 * sc + ((ch - a.small.height) / 2.0).round(), &hint, t.dim, ar.list.w);
+                out.layers.push(l);
+            }
         }
     }
     if let Some(bar) = &ar.bar {

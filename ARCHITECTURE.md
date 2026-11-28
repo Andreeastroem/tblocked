@@ -643,3 +643,27 @@ No open architecture questions. New questions that come up during the build get 
 - **Scrollback cap over all panes** (64 MB): checked when output arrives; the oldest finished block across panes goes first.
 - **`--then <action>`** (binary): dispatches actions once the `--run` commands are done and the shell is idle, for snapshots of selection, search and line filters.
 
+
+### Phase 4 build notes (in progress, branch `phase-4`)
+**Slice 1, `tb-plugin` + `tblocked plugin …` (done, headless, no UI yet):**
+- `view.rs` (ViewNode, tones, text extraction for ⌘F, `validate`), `protocol.rs` (HostMsg / PluginMsg, `parse_line`), `manifest.rs` (`plugin.toml`, palette / chip / decoration / block-action sections, validation, scan), `host.rs` (process group spawn, NDJSON framing ≤ 1 MB, permission enforcement for `run` / `open_url` / `context`, SIGSTOP/SIGCONT pause, SIGTERM→SIGKILL stop, 256 KB stderr and 512 KB protocol rings, backoff + restart policy), `check.rs`, `scaffold.rs`, `cli.rs`.
+- Errors carry exact JSON paths. serde loses the path inside internally tagged enums, so `view::culprit` finds the bad field by elimination; this is tested (`$.view.children[1].children[0].max`).
+- 🟡 Plugin pipes use three parked threads per running plugin (stdout reader that also reaps, stderr reader, stdin writer), **not** tb-io's kqueue loop as §3 planned. Zero cost while idle and far simpler; revisit only if many plugins run at once.
+- `check` audits children via `ps` and sockets via `lsof` (no libproc bindings needed). Forks of the plugin's own interpreter are not counted as new programs. Warns above 60 MB RSS or 10 renders/s. Observed idle RSS: bash 2–5 MB, python 15 MB, **node 80 MB**; the scaffold docs say to prefer bash/python for small widgets. The ts scaffold uses `node main.ts` (needs Node ≥ 23.6, no bun).
+- `tblocked plugin logs <name>` runs the plugin headless for N seconds and prints the rings (the app's live log goes in the manager pane's Protocol tab).
+- Still to do in Phase 4: built-in widgets (`tb-widgets`), the view renderer in `tb-ui`, widget/plugin pane kinds in `tb-app` + the rail, the plugin manager pane, hot reload, the palette, layout templates + drawer, chips, block actions, decorations from manifests.
+
+**Slice 2, widgets, view renderer, widget and plugin panes, hot reload (done):**
+- `tb-widgets`: `Collector` (sysinfo with minimal refresh kinds, 120-point rings) → `ViewNode`; `git_status` parses `git status --porcelain=v1 -b`. Nothing runs by itself: the app calls `sample(kind)` from a timer that exists only for visible kinds.
+- `tb-ui/viewdraw.rs`: one renderer for built-in and plugin views (layout while drawing, row = natural widths for text/stat/badge/button and the rest shared). Hover: dashed crosshair + a dot per series + tooltip with "12s ago" or the plugin's x label for sparklines, a value tooltip for bars, row highlight for tables. Hits come back as `Hit::Widget(pane, id)`; tables send `action#row`.
+- `tb-app/widgets.rs`: `App.widgets: HashMap<PaneId, WidgetPane>` beside `panes` (terminals). The split tree is untouched; terminal-only code already tolerated unknown ids, and `focused_pane()` falls back to the last focused terminal. Lifecycle: Idle → Starting (hello ≤ 5 s) → Running; hidden → SIGSTOP; hidden 5 min → Stopped; exit → Crashed with backoff per `restart`. Plugin events call the app's `Waker`, so no polling.
+- Session and layouts: widget leaves are written as `type = "widget", widget = "cpu"` and `type = "plugin", plugin = "name"`, and restored.
+- `tb-platform::watch::TreeWatcher` (kqueue) for plugin hot reload; the app compares directory mtimes to restart only what changed.
+- Not yet: the plugin manager pane, the palette, layout templates + drawer, chips, block actions, decorations from manifests, ⌘F inside widget panes.
+
+### 15.7 Phase 4 measurements (slice 2, 2026-11-28, `scripts/measure.sh widgets`)
+| scenario | footprint | CPU | idle wakeups |
+|---|---|---|---|
+| 5 built-in widgets visible (cpu, mem, net, procs, clock) | 133 MB | 1.7% | 0.0/s |
+| same 5 in a hidden tab | | 0.4% | 0.1/s |
+Baseline for comparison: 131–135 MB idle. The 0.4% is the cursor blink (it stops after 30 s idle).

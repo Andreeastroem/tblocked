@@ -111,6 +111,15 @@ pub struct ThemeConfig {
     pub accent_secondary: Color,
     /// Ghost suggestion = foreground at this opacity (FEATURES §7).
     pub suggestion_opacity: f32,
+    /// Strength of the text in the rail and the pane-header buttons (the foreground at this
+    /// opacity). Raise it if they vanish into a bright wallpaper.
+    pub chrome_text: f32,
+    /// How much of the foreground secondary text keeps (labels, metadata, table headers,
+    /// fold rows): 1 = as bright as normal text, lower blends it into the pane colour.
+    pub dim_text: f32,
+    /// Opacity of the theme drawer (and other floating panels): below 1 the panes behind
+    /// show through, so you can watch a change while you make it.
+    pub drawer_opacity: f32,
     pub background: BackgroundConfig,
     pub pane: PaneConfig,
 }
@@ -136,6 +145,9 @@ impl ThemeConfig {
 
     pub fn clamped(mut self) -> ThemeConfig {
         self.suggestion_opacity = self.suggestion_opacity.clamp(0.05, 1.0);
+        self.chrome_text = self.chrome_text.clamp(0.3, 1.0);
+        self.dim_text = self.dim_text.clamp(0.3, 1.0);
+        self.drawer_opacity = self.drawer_opacity.clamp(0.4, 1.0);
         let p = &mut self.pane;
         p.opacity = p.opacity.clamp(0.0, 1.0);
         p.blur = p.blur.clamp(0.0, 64.0);
@@ -239,6 +251,9 @@ pub fn preset(name: &str) -> Option<ThemeConfig> {
         accent: c(accent),
         accent_secondary: c(accent2),
         suggestion_opacity: 0.45,
+        chrome_text: 0.8,
+        dim_text: 0.7,
+        drawer_opacity: 0.72,
         background: BackgroundConfig { kind: bg, colors: colors.map(c), angle, opacity: 1.0 },
         pane: PaneConfig { tint: c(tint), opacity, blur, border, radius },
     })
@@ -260,6 +275,9 @@ pub struct Tokens {
     pub fg: Rgba,
     pub fg_dim: Rgba,
     pub ghost: Rgba,
+    /// Rail labels and pane-header buttons.
+    pub chrome: Rgba,
+    pub drawer_opacity: f32,
     pub accent: Rgba,
     pub accent2: Rgba,
     /// Text on an accent-coloured fill.
@@ -302,8 +320,10 @@ impl Tokens {
             border: t.pane.border,
             radius: t.pane.radius,
             fg: t.foreground.rgba(),
-            fg_dim: t.foreground.mix(t.pane.tint, 0.45).rgba(),
+            fg_dim: t.foreground.mix(t.pane.tint, 1.0 - t.dim_text).rgba(),
             ghost: t.foreground.rgba().with_alpha(t.suggestion_opacity),
+            chrome: t.foreground.rgba().with_alpha(t.chrome_text),
+            drawer_opacity: t.drawer_opacity,
             accent: t.accent.rgba(),
             accent2: t.accent_secondary.rgba(),
             on_accent: if t.accent.luma() > 0.55 { Color([0x11; 3]).rgba() } else { Color([0xff; 3]).rgba() },

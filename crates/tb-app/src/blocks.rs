@@ -222,6 +222,10 @@ impl App {
                 s.only = !s.only;
                 rerun = false;
             }
+            SearchPart::More => {
+                s.more = !s.more;
+                rerun = false;
+            }
             SearchPart::Prev | SearchPart::Next => {
                 p.ui.focus = Focus::Search;
                 return self.goto_match(id, if part == SearchPart::Next { 1 } else { -1 });
@@ -773,8 +777,13 @@ impl App {
                 self.focus_pane_for_click(p);
                 match part {
                     BlockPart::Area => {
-                        let ui = &mut self.panes.get_mut(&p)?.ui;
-                        ui.focus = Focus::Editor;
+                        let pane = self.panes.get_mut(&p)?;
+                        pane.ui.focus = Focus::Editor;
+                        // Clicking the running command's output: keys go to the program.
+                        let live = pane.term().session.blocks.iter().any(|x| x.id == b && x.live);
+                        if live && pane.mode == crate::InputMode::Running {
+                            pane.raw_input = true;
+                        }
                         true
                     }
                     BlockPart::Header | BlockPart::Sticky => {
@@ -790,12 +799,20 @@ impl App {
                         true
                     }
                     BlockPart::FoldRow => {
-                        let u = self.panes.get_mut(&p)?.ui.block_mut(b);
-                        if u.collapsed {
+                        let pane = self.panes.get_mut(&p)?;
+                        let lines = pane.term().session.blocks.iter().find(|x| x.id == b).map_or(0, |x| x.out.len());
+                        let u = pane.ui.block_mut(b);
+                        let added = if u.collapsed {
                             u.collapsed = false;
+                            0
                         } else {
                             u.fold = Some(false);
-                        }
+                            // The fold row (1 row) becomes the hidden lines.
+                            lines.saturating_sub(crate::view::FOLD_HEAD + crate::view::FOLD_TAIL).saturating_sub(1)
+                        };
+                        // Scroll counts rows from the bottom: the rows that appear below the
+                        // fold row are added to it, so the fold row stays where it was.
+                        pane.scroll += added as f32;
                         true
                     }
                     BlockPart::Action(a) => self.block_action(p, b, a),

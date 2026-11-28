@@ -376,3 +376,155 @@ fn blocks_fold_select_search_filter() {
     assert_eq!(a.focused_id(), id);
     assert!(a.focused_pane().ui.search.open);
 }
+
+// ---- Phase 4: widget panes ------------------------------------------------------------
+
+#[test]
+fn closing_the_terminal_next_to_widgets_does_not_panic() {
+    let mut a = app(None, None);
+    a.dispatch(Action::Widget(tb_widgets::Kind::Clock));
+    relayout(&mut a);
+    let widget = a.focused_id();
+    assert!(a.widgets.contains_key(&widget));
+    // Focus the terminal and close it (⌘W): a widget is left, `last_terminal` is stale.
+    let term = *a.panes.keys().next().unwrap();
+    a.dispatch(Action::FocusPane(1));
+    assert_eq!(a.focused_id(), term);
+    key(&mut a, Key::Char("w".into()), cmd());
+    assert!(a.panes.is_empty() && a.widgets.len() == 1);
+    // Everything that used to index `panes[last_terminal]` must survive.
+    assert!(a.terminal_pane().is_none());
+    let _ = a.tab_title(0);
+    relayout(&mut a);
+    a.dispatch(Action::ClearBlocks);
+    a.dispatch(Action::Search);
+    a.dispatch(Action::NewTab); // a new tab starts a shell again, in the home directory
+    relayout(&mut a);
+    assert!(a.terminal_pane().is_some());
+}
+
+#[test]
+fn moving_over_a_widget_asks_for_a_redraw() {
+    let mut a = app(None, None);
+    a.dispatch(Action::Widget(tb_widgets::Kind::Cpu));
+    relayout(&mut a);
+    let w = *a.widgets.keys().next().unwrap();
+    let r = a.geometry.pane(w).unwrap().rect;
+    // Every move over the widget redraws (tooltips follow the pointer); outside it, no.
+    assert!(a.pointer_moved((r.x + 40.0, r.y + 120.0), Mods::default()));
+    assert!(a.pointer_moved((r.x + 44.0, r.y + 124.0), Mods::default()));
+    let t = *a.panes.keys().next().unwrap();
+    let tr = a.geometry.pane(t).unwrap().rect;
+    assert!(!a.pointer_moved((tr.x + 40.0, tr.y + 300.0), Mods::default()));
+}
+
+#[test]
+fn a_session_of_only_widgets_restores_without_a_shell() {
+    let dir = tmp("widget-session");
+    let session = dir.join("session.toml");
+    {
+        let mut a = app(None, Some(&session));
+        a.dispatch(Action::WidgetTab(tb_widgets::Kind::Cpu));
+        a.dispatch(Action::Widget(tb_widgets::Kind::Git));
+        relayout(&mut a);
+        a.close_tab(0); // the shell's tab
+        relayout(&mut a);
+        assert!(a.panes.is_empty() && a.widgets.len() == 2);
+        a.shutdown();
+    }
+    let text = std::fs::read_to_string(&session).unwrap();
+    assert!(text.contains("widget = \"cpu\"") && text.contains("widget = \"git\""), "{text}");
+    let mut a = app(None, Some(&session));
+    assert!(a.panes.is_empty(), "no shell was started");
+    assert_eq!(a.widgets.len(), 2);
+    // It runs: samples, draws, and ⌘W on a widget closes only it.
+    a.on_timer(Instant::now());
+    relayout(&mut a);
+    key(&mut a, Key::Char("w".into()), cmd());
+    assert_eq!(a.widgets.len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_tab_can_be_renamed_and_the_name_survives_a_restart() {
+    let dir = tmp("rename");
+    let session = dir.join("session.toml");
+    let mut a = app(None, Some(&session));
+    a.dispatch(Action::Widget(tb_widgets::Kind::Clock));
+    relayout(&mut a);
+    // Automatic label: the terminal's title, then `+N` for the other panes.
+    assert!(a.tab_title(0).ends_with(" +1"), "{}", a.tab_title(0));
+    // Double-click the tab: a field opens with the label, selected.
+    let r = a.geometry.tabs[0].0;
+    a.pointer_moved((r.x + 20.0, r.y + 10.0), Mods::default());
+    a.pointer_down(MouseButton::Left, Mods::default());
+    a.pointer_up(MouseButton::Left, Mods::default());
+    a.pointer_down(MouseButton::Left, Mods::default());
+    assert!(a.renaming().is_some(), "double-click starts renaming");
+    relayout(&mut a);
+    for c in "work".chars() {
+        let s = c.to_string();
+        a.handle(InputEvent::Key { key: Key::Char(s.clone()), text: Some(s), mods: Mods::default() });
+    }
+    assert_eq!(a.tab_title(0), "work");
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.renaming().is_none());
+    assert_eq!(a.tab_title(0), "work");
+    // Esc drops an edit; an empty name goes back to the automatic label.
+    a.dispatch(Action::RenameTab);
+    a.handle(InputEvent::Key { key: Key::Char("x".into()), text: Some("x".into()), mods: Mods::default() });
+    key(&mut a, Key::Escape, Mods::default());
+    assert_eq!(a.tab_title(0), "work");
+    a.dispatch(Action::RenameTab);
+    key(&mut a, Key::Backspace, Mods::default());
+    key(&mut a, Key::Enter, Mods::default());
+    assert!(a.tab_title(0).ends_with(" +1"), "{}", a.tab_title(0));
+    // Persisted.
+    a.dispatch(Action::RenameTab);
+    for c in "keep".chars() {
+        let s = c.to_string();
+        a.handle(InputEvent::Key { key: Key::Char(s.clone()), text: Some(s), mods: Mods::default() });
+    }
+    key(&mut a, Key::Enter, Mods::default());
+    a.save_session();
+    drop(a);
+    let b = app(None, Some(&session));
+    assert_eq!(b.tab_title(0), "keep");
+}
+
+#[test]
+fn a_short_widget_pane_collapses_to_its_header_with_a_summary() {
+    let mut a = app(None, None);
+    for _ in 0..10 {
+        a.dispatch(Action::Widget(tb_widgets::Kind::Clock));
+        relayout(&mut a);
+    }
+    let collapsed: Vec<_> = a.geometry.panes.iter().filter(|p| p.collapsed).collect();
+    assert!(!collapsed.is_empty(), "ten splits leave short panes");
+    for p in collapsed {
+        assert_eq!(p.rect.h, p.header.h);
+    }
+}
+
+#[test]
+fn keys_typed_while_a_command_runs_are_queued_not_sent_to_it() {
+    let mut a = app(None, None);
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    typ(&mut a, "sleep 1");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "running", |a| a.terminal_pane().is_some_and(|p| p.typing_ahead()));
+    typ(&mut a, "echo typed-ahead");
+    key(&mut a, Key::Enter, Mods::default());
+    assert_eq!(a.terminal_pane().unwrap().queued_len(), 1);
+    // After the sleep ends the queued line runs as a block of its own, with its command text.
+    wait(&mut a, "queued command ran", |a| {
+        a.terminal_pane().is_some_and(|p| {
+            let t = p.term();
+            t.session.blocks.iter().any(|b| b.command == "echo typed-ahead" && !b.live)
+        })
+    });
+    let p = a.terminal_pane().unwrap();
+    let t = p.term();
+    let sleep = t.session.blocks.iter().find(|b| b.command == "sleep 1").unwrap();
+    assert_eq!(sleep.out.len(), 0, "nothing was echoed into the sleep block");
+}

@@ -45,6 +45,12 @@ pub enum SliderField {
     Border,
     Radius,
     Ghost,
+    /// Rail labels and header buttons.
+    Chrome,
+    /// Secondary text.
+    Dim,
+    /// Opacity of the drawer itself.
+    Drawer,
 }
 
 impl SliderField {
@@ -61,6 +67,9 @@ impl SliderField {
             SliderField::Border => (0.0, 0.4, 0.01),
             SliderField::Radius => (0.0, 20.0, 1.0),
             SliderField::Ghost => (0.15, 0.9, 0.01),
+            SliderField::Chrome => (0.3, 1.0, 0.01),
+            SliderField::Dim => (0.3, 1.0, 0.01),
+            SliderField::Drawer => (0.4, 1.0, 0.01),
         }
     }
 
@@ -73,6 +82,9 @@ impl SliderField {
             SliderField::Border => "border",
             SliderField::Radius => "radius",
             SliderField::Ghost => "ghost",
+            SliderField::Chrome => "chrome",
+            SliderField::Dim => "dim text",
+            SliderField::Drawer => "drawer",
         }
     }
 
@@ -85,6 +97,9 @@ impl SliderField {
             SliderField::Border => t.pane.border,
             SliderField::Radius => t.pane.radius,
             SliderField::Ghost => t.suggestion_opacity,
+            SliderField::Chrome => t.chrome_text,
+            SliderField::Dim => t.dim_text,
+            SliderField::Drawer => t.drawer_opacity,
         }
     }
 
@@ -99,6 +114,9 @@ impl SliderField {
             SliderField::Border => t.pane.border = v,
             SliderField::Radius => t.pane.radius = v,
             SliderField::Ghost => t.suggestion_opacity = v,
+            SliderField::Chrome => t.chrome_text = v,
+            SliderField::Dim => t.dim_text = v,
+            SliderField::Drawer => t.drawer_opacity = v,
         }
     }
 
@@ -107,7 +125,13 @@ impl SliderField {
         let v = self.get(t);
         match self {
             SliderField::Angle => format!("{v:.0}°"),
-            SliderField::Window | SliderField::Opacity | SliderField::Border | SliderField::Ghost => {
+            SliderField::Window
+            | SliderField::Opacity
+            | SliderField::Border
+            | SliderField::Ghost
+            | SliderField::Chrome
+            | SliderField::Dim
+            | SliderField::Drawer => {
                 format!("{:.0}%", v * 100.0)
             }
             SliderField::Blur | SliderField::Radius => format!("{v:.0}px"),
@@ -128,11 +152,17 @@ pub enum ThemeHit {
     Kind(BgKind),
     Color(ColorField),
     Slider(SliderField),
+    /// Collapse or expand section `i` (presets, background, panes, text).
+    Section(usize),
 }
 
 /// State of the open drawer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeEditor {
+    /// Sections folded shut: presets, background, panes, text & accents.
+    pub collapsed: [bool; 4],
+    /// The control the keyboard is on (Tab / ⇧Tab move it; shown with a ring).
+    pub focus: Option<ThemeHit>,
     /// A colour being typed as hex (the text without `#`).
     pub editing: Option<(ColorField, String)>,
 }

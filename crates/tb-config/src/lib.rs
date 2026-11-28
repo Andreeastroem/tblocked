@@ -145,6 +145,9 @@ const KNOWN: &[&str] = &[
     "theme.accent",
     "theme.accent_secondary",
     "theme.suggestion_opacity",
+    "theme.chrome_text",
+    "theme.dim_text",
+    "theme.drawer_opacity",
     "theme.background.kind",
     "theme.background.colors",
     "theme.background.angle",
@@ -240,6 +243,29 @@ pub fn write_theme(path: &Path, theme: &ThemeConfig) -> io::Result<()> {
     write_atomic(path, out.as_bytes())
 }
 
+/// `text` with `general.font_size` set (the rest, comments included, untouched).
+pub fn with_font_size(text: &str, pt: f32) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let root = doc.as_table_mut();
+    if !root.get("general").is_some_and(|i| i.is_table()) {
+        root.insert("general", Item::Table(Table::new()));
+    }
+    let g = root["general"].as_table_mut().unwrap();
+    let v: toml_edit::Value = (((pt as f64) * 10.0).round() / 10.0).into();
+    match g.get_mut("font_size").and_then(|i| i.as_value_mut()) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = v;
+            *old.decor_mut() = decor;
+        }
+        None => {
+            g.insert("font_size", Item::Value(v));
+        }
+    }
+    Ok(doc.to_string())
+}
+
 /// `text` with its `[theme]` values set to `theme` (comments on existing keys survive).
 pub fn with_theme(text: &str, theme: &ThemeConfig) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table};
@@ -267,6 +293,9 @@ pub fn with_theme(text: &str, theme: &ThemeConfig) -> Result<String, String> {
     set(th, "accent", t.accent.to_string().into());
     set(th, "accent_secondary", t.accent_secondary.to_string().into());
     set(th, "suggestion_opacity", round(t.suggestion_opacity).into());
+    set(th, "chrome_text", round(t.chrome_text).into());
+    set(th, "dim_text", round(t.dim_text).into());
+    set(th, "drawer_opacity", round(t.drawer_opacity).into());
     for sub in ["background", "pane"] {
         if !th.get(sub).is_some_and(|i| i.is_table()) {
             let mut tab = Table::new();
@@ -327,6 +356,9 @@ foreground = "#d7dae0"
 accent = "#7aa2f7"
 accent_secondary = "#bb9af7"
 suggestion_opacity = 0.45
+dim_text = 0.7           # secondary text: labels, metadata, table headers (0.3–1)
+chrome_text = 0.8        # rail labels and pane-header buttons (0.3–1)
+drawer_opacity = 0.72    # theme drawer: lower lets the panes show through (0.4–1)
 
 [theme.background]
 kind = "mesh"            # solid | linear | mesh

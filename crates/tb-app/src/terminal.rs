@@ -172,6 +172,8 @@ pub struct TerminalPane {
     /// Submitted commands not sent yet: one goes per prompt (before the first prompt, or
     /// typed ahead while the previous one hasn't started).
     queued: VecDeque<String>,
+    /// The user clicked the running command's output: keys go to the program until it ends.
+    pub raw_input: bool,
     /// The prompt count when the last command was sent.
     sent_at_prompt: Option<u64>,
     last_submit: Option<String>,
@@ -279,6 +281,7 @@ impl TerminalPane {
             editor: Editor::default(),
             commands: Commands::default(),
             queued: VecDeque::new(),
+            raw_input: false,
             sent_at_prompt: None,
             last_submit: None,
             spawned: Instant::now(),
@@ -328,6 +331,18 @@ impl TerminalPane {
         if done < bytes.len() {
             self.io.write(self.source, bytes[done..].to_vec());
         }
+    }
+
+    /// A command is running and keys edit the next command instead of reaching it (typing
+    /// ahead): ↩ queues the line, which is sent when the next prompt appears. Click the
+    /// command's output to type into the program instead.
+    pub fn typing_ahead(&self) -> bool {
+        self.mode == InputMode::Running && !self.raw_input
+    }
+
+    /// How many commands are waiting for the prompt.
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
     }
 
     /// The shell sits at a prompt with nothing queued: input typed now goes to the editor.
@@ -461,7 +476,7 @@ impl TerminalPane {
     }
 
     pub fn paste(&mut self, text: String, history: &mut History, home: &Path) -> bool {
-        if self.mode == InputMode::Editing {
+        if self.mode == InputMode::Editing || self.typing_ahead() {
             let t = text.replace("\r\n", "\n").replace('\r', "\n");
             return self.editor_action(Action::Insert(t), history, home);
         }
@@ -483,7 +498,7 @@ impl TerminalPane {
 
     /// ⌘ keys that belong to the pane (editing, clipboard). They never reach the PTY.
     pub fn command_key(&mut self, key: &Key, mods: &Mods, history: &mut History, home: &Path) -> bool {
-        let editing = self.mode == InputMode::Editing;
+        let editing = self.mode == InputMode::Editing || self.typing_ahead();
         let select = mods.shift;
         let mv = |motion| Action::Move { motion, select };
         let action = match key {
@@ -529,7 +544,9 @@ impl TerminalPane {
         history: &mut History,
         home: &Path,
     ) -> (bool, bool) {
-        if self.mode != InputMode::Editing {
+        // ⌃C, ⌃D, ⌃Z and ⌃\ always reach the running program.
+        let signal = mods.ctrl && matches!(&key, Key::Char(c) if matches!(c.as_str(), "c" | "d" | "z" | "\\"));
+        if self.mode != InputMode::Editing && !(self.typing_ahead() && !signal) {
             let modes = self.term().session.emu.modes();
             return match keys::encode(&key, text.as_deref(), &mods, &modes) {
                 Some(bytes) => {
@@ -737,6 +754,9 @@ impl TerminalPane {
         if mode != self.mode {
             if mode == InputMode::Running || mode == InputMode::FullScreen {
                 self.scroll = 0.0;
+            }
+            if mode != InputMode::Running {
+                self.raw_input = false;
             }
             self.mode = mode;
             out.redraw = true;

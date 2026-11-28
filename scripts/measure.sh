@@ -3,7 +3,7 @@
 # markdown table, and appends it to bench/results.md with the git hash.
 #
 #   scripts/measure.sh            all scenarios (~3 min)
-#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify
+#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify | widgets
 #
 # Notes:
 # - A tblocked window opens during each scenario. Leave it alone while it runs: typing
@@ -90,13 +90,33 @@ magnify() {
   ROWS+=("| magnify animation (frames, max_fps 60) | | $((f1 - f0)) frames | | |")
 }
 
+# Widgets: five built-in widgets visible, then the same five in a hidden tab (must be ~free),
+# then one python plugin widget visible vs hidden (SIGSTOP).
+widgets() {
+  local W=(--action widget_cpu --action widget_memory --action widget_network --action widget_processes --action widget_clock)
+  "$BIN" "${W[@]}" --exit-after 40 >/dev/null 2>&1 &
+  local pid=$!
+  sleep 6
+  read -r cpu_on wk_on < <(cpu_wakeups "$pid" 20)
+  local fp; fp=$(footprint_mb "$pid")
+  wait "$pid" || true
+  "$BIN" "${W[@]}" --action new_tab --exit-after 40 >/dev/null 2>&1 &
+  pid=$!
+  sleep 6
+  read -r cpu_off wk_off < <(cpu_wakeups "$pid" 20)
+  wait "$pid" || true
+  ROWS+=("| 5 built-in widgets visible (6–26 s) | $fp | $cpu_on% | $wk_on/s | |")
+  ROWS+=("| same 5 widgets in a hidden tab | | $cpu_off% | $wk_off/s | |")
+}
+
 case "${1:-all}" in
+  widgets) widgets ;;
   idle) idle ;;
   throughput) throughput ;;
   scrollback) scrollback ;;
   panes) panes ;;
   magnify) magnify ;;
-  all) idle; throughput; scrollback; panes; magnify ;;
+  all) idle; throughput; scrollback; panes; magnify; widgets ;;
   *) echo "unknown scenario: $1" >&2; exit 2 ;;
 esac
 

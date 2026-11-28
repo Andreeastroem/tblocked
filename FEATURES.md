@@ -337,3 +337,38 @@ Built on branch `phase-3` (2026-11-28): sticky headers, folding and auto-fold, b
 14. ✅ **Scrollback cap over all panes (64 MB):** when the total is over, the oldest finished block in any pane is dropped first.
 15. ✅ **Not in this phase:** decoration counts in block headers ("1 error") come with plugin manifests (Phase 4); ⌘F in plugin and widget panes comes with those panes (Phase 4); mouse text selection in blocks is not in the spec yet.
 
+
+## 17. Choices made while building Phase 4 (in progress, branch `phase-4`)
+Items 1–3 and 5–10 ☑️ accepted 2026-11-28. Item 4 is 🟡 until explained and tried.
+1. ☑️ **Rail:** one button per built-in widget (cpu, mem, net, procs, git, clock), then one per installed widget plugin, then the theme toggle at the bottom. Buttons that don't fit are cut off (the palette will list everything). A new pane splits along the focused pane's longer side, like a terminal.
+2. ☑️ **Visible-only costs:** a built-in kind is sampled once per interval however many panes show it, and only while a pane of that kind is in the active tab (cpu, memory, network, clock 1 s; processes 2 s; git 3 s). Measured: 5 widgets visible ≈ 1.7% CPU, in a hidden tab ≈ the cursor blink only (ARCHITECTURE §15.7).
+3. ☑️ **Git widget** follows the cwd of the terminal focused last (clicking a widget doesn't change that). It runs `git status` on a short-lived thread, never on the UI thread.
+4. 🟡 **Widget panes:** wheel / ↑↓ / PgUp / PgDn scroll; Esc restores a magnified widget; the header has only magnify and close. ⌘F, search-all and block actions skip them for now (⌘F in widgets comes with the palette slice).
+5. ☑️ **Plugin panes:** header shows a status dot (green running, red crashed, grey otherwise). A crashed plugin shows "this plugin stopped", the exit code, how long it ran, the last stderr lines and a **restart** button; `restart = "on-failure"` or `"always"` also restarts after 1, 2, 4 … 30 s. No hello within 5 s counts as a crash.
+6. ☑️ **Hidden plugin panes** are paused (SIGSTOP) and stopped after 5 minutes; they start again when shown.
+7. ☑️ **Plugin hot reload:** a kqueue watcher on `~/.config/tblocked/plugins` (the folder, each plugin folder and the files in them, one level). 300 ms after the last change, only the plugins whose folder changed restart in place. Measured idle cost: no wakeups (one thread blocked in `kevent`).
+8. ☑️ **`open_url`** from a plugin opens only `http`, `https` and `mailto` (anything else shows a toast), and only with `permissions.open_url = true`.
+9. ☑️ **Plugin pane size** is sent as the pane body in terminal cells (`init.pane` and `resize`), so plugins can lay out text the way terminal programs do.
+10. ☑️ **Panes without a terminal:** a tab (or the whole window) can hold only widgets. Closing the last shell leaves them running; the git widget then follows the home directory. `widget_tab_cpu` (and the other kinds) opens a new tab with just that widget, and a widget-only session restores without starting a shell. Closing the last pane of any kind still quits.
+11. 🟡 **Review fixes (REVIEW-phase-4.md, your choices 1–7):**
+    - *Tables:* numbers keep their width, the name column gives way first (down to 6 cells); memory is compact (`263M`); cpu shows `–` until the second sample.
+    - *Sparklines:* every sample has the width of a 120-sample ring, so a young series fills from the right and the left stays empty.
+    - *Chrome contrast:* new theme field `chrome_text` (0.3–1, default 0.8) for rail labels and pane-header buttons; a "chrome" slider in the drawer.
+    - *Theme drawer:* sections fold (click a header); new theme field `drawer_opacity` (0.4–1, default 0.72, "drawer" slider under Panes) so the panes show through. The drawer was already 320 pt wide, so I did not narrow it.
+    - *Tab titles:* `zsh ~ +2` (the focused terminal's title, else the first terminal's, then the number of other panes). Double-click a tab, or the `rename_tab` action, renames it: Enter keeps, Esc drops, an empty name goes back to automatic. Names persist in the session.
+    - *Short widget panes* (under ~6 text rows) collapse to a header strip showing a one-line summary (`CPU 24%`); only ✕ stays, double-click the header to magnify. The slot below the strip stays empty.
+    - *Rail:* a divider between built-ins and plugins; plugins show their `icon` (a glyph, or a name like `puzzle` → ✦; see `ICONS` in `tb-plugin/src/manifest.rs`), also in the pane header.
+12. 🟡 **Hands-on review fixes (REVIEW-ui-handson.md, your choices):**
+    - *Tables (1, 2):* click a header, or press `s`, to sort (again reverses; ▾/▴ marks it). Works for plugin tables too. Rows are re-ranked at most every 3 s, values update every tick. Processes shows a `pid` column when there is room and lists up to 60 by cpu plus 60 by memory; the pane scrolls through them. The sort is not saved with the session.
+    - *Typing ahead (3):* while a command runs, keys edit the next command (shown at the input line with a hint); ↩ queues it and it is sent at the next prompt, as a block with its own command text. ⌃C ⌃D ⌃Z ⌃\ still reach the program. Click the running command's output to type into the program instead (until it ends).
+    - *Dim text (4):* theme field `dim_text` (0.3–1, default 0.7, was a fixed 0.55) with a "dim text" slider.
+    - *Strips (5):* a collapsed widget keeps only its header height and its stacked neighbours get the freed height; a strip has ⤢, and clicking it magnifies.
+    - *"show all" (6):* the fold row stays where it was; the hidden lines open below it.
+    - *Magnify (7):* the empty slot is filled with the same glass as the other panes (it was bare wallpaper, which is what glowed); the dashed outline stays.
+    - *Search bar (8):* options that don't fit sit behind `⋯`, which opens a row for them.
+    - *Text size (9):* ⌘= / ⌘⇧= bigger, ⌘− smaller, ⌘0 reset (13 pt); 1 pt steps, saved to `general.font_size`.
+    - *Drawer keys (10):* Tab / ⇧Tab move a ring between controls, ←/→ nudge a slider (⇧ ×10), ↩ / Space press the focused control (fold a section, pick a preset, type a colour).
+    - *Keyboard (11):* default keys for the rail: ⌘⌥C cpu, M memory, N network, P processes, G git, O clock; ⌘⌥R renames the tab. Not yet reachable by keyboard: buttons inside a plugin's view.
+    - *Pane numbers (12a):* unchanged, they follow position.
+13. 🟡 **Keys list and text-size badge:** a `keys` button above `theme` in the rail (also ⌘/, action `keys`) opens a modal listing the keybindings in force (defaults plus your `[keys]` overrides; fixed keys like Esc and the editor keys are listed as text). Esc or a click outside closes it. Changing the text size shows a short toast, `text size 15 pt · 115%`, replaced on each press (100% = 13 pt).
+

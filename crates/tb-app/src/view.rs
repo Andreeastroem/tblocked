@@ -137,6 +137,8 @@ pub struct Search {
     pub scope: Scope,
     /// "Only matching blocks" (⌥L).
     pub only: bool,
+    /// The `⋯` row is open: the options that did not fit beside the field (narrow panes).
+    pub more: bool,
     /// The compiled query (`None`: empty or invalid).
     pub matcher: Option<Matcher>,
     pub results: Option<Results>,

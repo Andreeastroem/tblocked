@@ -11,6 +11,14 @@ use crate::{Key, Mods};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     NewTab,
+    /// Rename the active tab (also: double-click it).
+    RenameTab,
+    /// The keybindings list.
+    Keys,
+    /// ⌘= / ⌘− / ⌘0: text size.
+    FontBigger,
+    FontSmaller,
+    FontReset,
     ClosePane,
     PrevTab,
     NextTab,
@@ -20,6 +28,12 @@ pub enum Action {
     SplitDown,
     /// A terminal split along the focused pane's longer side (⌘N, the rail).
     NewPane,
+    /// A built-in widget in a new pane (the rail, `widget_cpu` …).
+    Widget(tb_widgets::Kind),
+    /// A new tab holding only that widget (no shell): `widget_tab_cpu` …
+    WidgetTab(tb_widgets::Kind),
+    /// An installed widget plugin in a new pane: index into `App::plugin_widgets`.
+    PluginWidget(u16),
     Focus(Direction),
     /// 1-based pane number in the active tab.
     FocusPane(u8),
@@ -43,6 +57,11 @@ impl Action {
     pub fn name(&self) -> String {
         match self {
             Action::NewTab => "new_tab".into(),
+            Action::RenameTab => "rename_tab".into(),
+            Action::Keys => "keys".into(),
+            Action::FontBigger => "font_bigger".into(),
+            Action::FontSmaller => "font_smaller".into(),
+            Action::FontReset => "font_reset".into(),
             Action::ClosePane => "close_pane".into(),
             Action::PrevTab => "prev_tab".into(),
             Action::NextTab => "next_tab".into(),
@@ -50,6 +69,9 @@ impl Action {
             Action::SplitRight => "split_right".into(),
             Action::SplitDown => "split_down".into(),
             Action::NewPane => "new_pane".into(),
+            Action::Widget(k) => format!("widget_{}", k.name()),
+            Action::WidgetTab(k) => format!("widget_tab_{}", k.name()),
+            Action::PluginWidget(i) => format!("plugin_widget_{i}"),
             Action::Focus(Direction::Left) => "focus_left".into(),
             Action::Focus(Direction::Right) => "focus_right".into(),
             Action::Focus(Direction::Up) => "focus_up".into(),
@@ -76,11 +98,25 @@ impl Action {
         if let Some(n) = num("tab_") {
             return Some(Action::GotoTab(n));
         }
+        if let Some(k) = name.strip_prefix("widget_tab_").and_then(tb_widgets::Kind::from_name) {
+            return Some(Action::WidgetTab(k));
+        }
+        if let Some(k) = name.strip_prefix("widget_").and_then(tb_widgets::Kind::from_name) {
+            return Some(Action::Widget(k));
+        }
+        if let Some(n) = name.strip_prefix("plugin_widget_").and_then(|n| n.parse().ok()) {
+            return Some(Action::PluginWidget(n));
+        }
         if let Some(n) = num("focus_pane_") {
             return Some(Action::FocusPane(n));
         }
         Some(match name {
             "new_tab" => Action::NewTab,
+            "rename_tab" => Action::RenameTab,
+            "keys" => Action::Keys,
+            "font_bigger" => Action::FontBigger,
+            "font_smaller" => Action::FontSmaller,
+            "font_reset" => Action::FontReset,
             "close_pane" => Action::ClosePane,
             "prev_tab" => Action::PrevTab,
             "next_tab" => Action::NextTab,
@@ -225,6 +261,19 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("cmd+alt+f", "filter_lines"),
     ("cmd+up", "select_prev_block"),
     ("cmd+down", "select_next_block"),
+    ("cmd+=", "font_bigger"),
+    ("cmd+shift+=", "font_bigger"),
+    ("cmd+-", "font_smaller"),
+    ("cmd+0", "font_reset"),
+    // Rail buttons without the mouse (the palette will list them all).
+    ("cmd+alt+c", "widget_cpu"),
+    ("cmd+alt+m", "widget_memory"),
+    ("cmd+alt+n", "widget_network"),
+    ("cmd+alt+p", "widget_processes"),
+    ("cmd+alt+g", "widget_git"),
+    ("cmd+alt+o", "widget_clock"),
+    ("cmd+alt+r", "rename_tab"),
+    ("cmd+/", "keys"),
     ("cmd+q", "quit"),
 ];
 
@@ -234,6 +283,11 @@ pub struct Keymap {
 }
 
 impl Keymap {
+    /// Every chord bound to `action`.
+    pub fn bindings(&self, action: &Action) -> Vec<Chord> {
+        self.map.iter().filter(|(_, a)| *a == action).map(|(c, _)| c.clone()).collect()
+    }
+
     /// Defaults plus `overrides` (spec → action name, or `"none"` to unbind). Returns
     /// warnings for entries that don't parse.
     pub fn new<'a>(overrides: impl IntoIterator<Item = (&'a String, &'a String)>) -> (Keymap, Vec<String>) {
@@ -295,6 +349,9 @@ mod tests {
     fn defaults_follow_the_spec() {
         let k = Keymap::default();
         assert_eq!(k.lookup(&Key::Char("t".into()), &cmd()), Some(Action::NewTab));
+        assert_eq!(k.lookup(&Key::Char("=".into()), &cmd()), Some(Action::FontBigger));
+        assert_eq!(k.lookup(&Key::Char("-".into()), &cmd()), Some(Action::FontSmaller));
+        assert_eq!(k.lookup(&Key::Char("0".into()), &cmd()), Some(Action::FontReset));
         assert_eq!(k.lookup(&Key::Char("D".into()), &Mods { shift: true, ..cmd() }), Some(Action::SplitDown));
         assert_eq!(k.lookup(&Key::Enter, &Mods { shift: true, ..cmd() }), Some(Action::Magnify));
         assert_eq!(k.lookup(&Key::Char("3".into()), &cmd()), Some(Action::GotoTab(3)));
