@@ -1,179 +1,102 @@
 //! App state, input routing and timers (ARCHITECTURE §4, §7). Draws nothing: `tb-ui`
-//! reads this state to build a Scene.
+//! reads this state to compute a [`Geometry`] and build a Scene.
 //!
-//! Phase 1: one terminal pane with shell integration: blocks, our own input editor, and
-//! the three input modes (§7.2). Without integration (not zsh, or no hello within 3 s)
-//! the pane falls back to `Classic`, a plain terminal.
+//! Phase 2: tabs, each a split tree of terminal panes ([`TerminalPane`], which is what
+//! Phase 1 was); magnify; the theme drawer; config.toml with hot reload; session restore.
 
+pub mod actions;
+pub mod geom;
 pub mod input;
 pub mod keys;
+pub mod session;
+pub mod terminal;
+pub mod theme_edit;
 
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::io;
-use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tb_editor::{Action, Commands, Ctx, Editor, History, Motion, Outcome};
-use tb_io::{Io, ReadStatus, Source, SourceId};
-use tb_platform::{Pty, SpawnOptions, WinSize};
-use tb_shell::{Message, Runtime};
-use tb_term::{GridSize, Limits, Palette, Phase, Session};
+use tb_config::{Config, ThemeConfig, Tokens};
+use tb_editor::History;
+use tb_io::Io;
+use tb_layout::{Dir, LeafSpec, PaneId, Removed, Tree};
+use tb_scene::Rect;
+use tb_term::{GridSize, Limits, Palette, Rgb};
 
+pub use actions::{Action, Keymap};
+pub use geom::{Geometry, Hit, MagnifyGeom, PaneButton, PaneGeom};
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
+pub use terminal::{Counters, InputMode, TerminalPane};
+pub use theme_edit::{ColorField, SliderField, ThemeEditor, ThemeHit};
 
 /// Wakes the UI thread. The binary wraps winit's `EventLoopProxy` with coalescing.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-const READ_CHUNK: usize = 64 * 1024;
-/// Reads per readiness event before yielding to other panes (fairness, §10).
-const READS_PER_WAKE: usize = 4;
 /// Cursor blink half-period, and how long after the last input it keeps blinking (§5).
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 pub const BLINK_STOP_AFTER: Duration = Duration::from_secs(30);
-/// No hello from the integration by then: fall back to `Classic` (§5.2 step 6).
-const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(3);
-const NOTICE_FOR: Duration = Duration::from_secs(4);
+/// Magnify animation (FEATURES §2: ~340 ms, ease-out).
+pub const MAGNIFY_DURATION: Duration = Duration::from_millis(340);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const CONFIG_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Theme edits are written this long after the last change (a slider drag writes once).
+const THEME_WRITE_DELAY: Duration = Duration::from_millis(400);
+/// The session file is written this long after a layout change (ARCHITECTURE §12).
+const SESSION_SAVE_DELAY: Duration = Duration::from_secs(2);
+const TOAST_FOR: Duration = Duration::from_secs(6);
+/// Panes don't shrink below this (logical pixels) when dragging a gap.
+pub const MIN_PANE: f32 = 80.0;
+/// Animation frames are requested this often; the binary's frame cap paces them.
+const ANIMATION_TICK: Duration = Duration::from_millis(8);
 
-/// Terminal state shared between the IO thread (writes) and the UI thread (reads).
-pub struct TermShared {
-    pub session: Session,
-    pub closed: bool,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnify {
+    pub pane: PaneId,
+    pub started: Instant,
+    pub closing: bool,
 }
 
-/// Counters for the measurement plan (ARCHITECTURE §15).
-#[derive(Default)]
-pub struct Counters {
-    pub bytes_read: AtomicU64,
-    pub io_wakes: AtomicU64,
-}
-
-struct PtySource {
-    pty: Arc<Pty>,
-    shared: Arc<Mutex<TermShared>>,
-    wake: Waker,
-    counters: Arc<Counters>,
-    buf: Box<[u8]>,
-}
-
-impl Source for PtySource {
-    fn fd(&self) -> BorrowedFd<'_> {
-        self.pty.fd()
+impl Magnify {
+    /// Eased progress, 0 (in its slot) to 1 (magnified).
+    pub fn progress(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32() / MAGNIFY_DURATION.as_secs_f32()).min(1.0);
+        let t = if self.closing { 1.0 - t } else { t };
+        // Ease-out cubic (close to the demo's cubic-bezier(.2,.9,.25,1)).
+        1.0 - (1.0 - t).powi(3)
     }
 
-    fn on_readable(&mut self) -> ReadStatus {
-        let mut status = ReadStatus::Open;
-        let mut got = 0usize;
-        let mut replies = Vec::new();
-        let mut visible = false;
-        for _ in 0..READS_PER_WAKE {
-            match self.pty.read(&mut self.buf) {
-                Ok(0) => {
-                    status = ReadStatus::Closed;
-                    break;
-                }
-                Ok(n) => {
-                    got += n;
-                    let mut s = self.shared.lock().unwrap();
-                    s.session.feed(&self.buf[..n]);
-                    replies.extend(s.session.emu.take_replies());
-                    visible |= s.session.dirty || s.session.marks_changed;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    // EIO: the shell side is gone.
-                    status = ReadStatus::Closed;
-                    break;
-                }
-            }
-        }
-        if !replies.is_empty() {
-            let _ = self.pty.write(&replies);
-        }
-        self.counters.bytes_read.fetch_add(got as u64, Ordering::Relaxed);
-        // Output of the hidden prompt changes nothing on screen: no wake for it.
-        if visible || status == ReadStatus::Closed {
-            self.counters.io_wakes.fetch_add(1, Ordering::Relaxed);
-            (self.wake)();
-        }
-        status
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.pty.write(bytes)
-    }
-
-    fn on_closed(&mut self) {
-        self.shared.lock().unwrap().closed = true;
-        (self.wake)();
+    pub fn animating(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < MAGNIFY_DURATION
     }
 }
 
-/// How keys are routed in a terminal pane (ARCHITECTURE §7.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputMode {
-    /// The shell is idle: keys go to our editor.
-    Editing,
-    /// A command runs: keys go raw to the PTY.
-    Running,
-    /// A full-screen app (alternate screen) owns the pane.
-    FullScreen,
-    /// No shell integration: a plain terminal.
-    Classic,
+pub struct Tab {
+    pub tree: Tree,
+    pub focused: PaneId,
+    pub magnify: Option<Magnify>,
 }
 
-fn mode_of(s: &Session) -> InputMode {
-    let alt = s.emu.modes().alt_screen;
-    match s.phase {
-        Phase::Classic if alt => InputMode::FullScreen,
-        Phase::Classic => InputMode::Classic,
-        Phase::Output if alt => InputMode::FullScreen,
-        Phase::Output => InputMode::Running,
-        // Startup output before the first prompt (e.g. a question from .zshrc): raw keys.
-        Phase::Startup if s.emu.content_rows() > 0 => InputMode::Running,
-        Phase::Startup | Phase::Prompt | Phase::Input => InputMode::Editing,
-    }
+/// App-level layers (ARCHITECTURE §7.1): one slot, so "one overlay at a time" (§14.2)
+/// holds by construction. The palette, menus and the layouts drawer join in Phase 4.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Overlay {
+    Theme(ThemeEditor),
 }
 
-pub struct TerminalPane {
-    pty: Arc<Pty>,
-    shared: Arc<Mutex<TermShared>>,
-    source: SourceId,
-    runtime: Option<Runtime>,
-    pub editor: Editor,
-    commands: Commands,
-    /// Submitted commands not sent yet: one goes per prompt (before the first prompt, or
-    /// typed ahead while the previous one hasn't started).
-    queued: VecDeque<String>,
-    /// The prompt count when the last command was sent.
-    sent_at_prompt: Option<u64>,
-    last_submit: Option<String>,
-    spawned: Instant,
-    pub mode: InputMode,
-    pub cwd: Option<PathBuf>,
-    pub git_branch: Option<String>,
-    /// Rows scrolled up from the bottom of the block list (0 = following the bottom).
-    pub scroll: f32,
-    /// Set by the UI after layout: how far up the content goes.
-    pub max_scroll: f32,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub until: Instant,
 }
 
-impl TerminalPane {
-    pub fn term(&self) -> MutexGuard<'_, TermShared> {
-        self.shared.lock().unwrap()
-    }
-
-    pub fn shell_pid(&self) -> u32 {
-        self.pty.pid()
-    }
-
-    pub fn integrated(&self) -> bool {
-        self.runtime.is_some()
-    }
+enum Drag {
+    Gap { index: usize, last: (f32, f32) },
+    Slider { field: SliderField, track: Rect },
 }
 
 struct Blink {
@@ -191,543 +114,263 @@ impl Blink {
 }
 
 pub struct AppOptions {
+    /// Grid size for panes created before the first layout.
     pub grid: GridSize,
+    /// config.toml; `None` = defaults, no watching (tests).
+    pub config_path: Option<PathBuf>,
+    /// Session file to restore from and save to; `None` = neither.
+    pub session_path: Option<PathBuf>,
 }
 
 pub struct App {
     io: Io,
-    pub pane: TerminalPane,
+    wake: Waker,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub panes: HashMap<PaneId, TerminalPane>,
+    next_id: PaneId,
+    pub overlay: Option<Overlay>,
+    pub config: Config,
+    config_path: Option<PathBuf>,
+    _watcher: Option<tb_config::Watcher>,
+    config_changed_flag: Arc<AtomicBool>,
+    /// The text we last wrote to config.toml (our own write is not a reload).
+    last_written: Option<String>,
+    /// The binary must re-apply window-level settings (font size, ⌥, fps).
+    pub config_changed: bool,
+    pub tokens: Tokens,
+    pub palette: Arc<Palette>,
+    pub keymap: Keymap,
+    /// The window has key focus.
     pub focused: bool,
     blink: Blink,
-    scroll_accum: f32,
-    pub title: Option<String>,
-    pub exit_code: Option<i32>,
-    pub counters: Arc<Counters>,
-    pub palette: Arc<Palette>,
     pub history: History,
     history_rx: Option<Receiver<Vec<String>>>,
-    /// A short message shown above the input (e.g. "incomplete command").
-    pub notice: Option<(String, Instant)>,
-    wake: Waker,
+    pub counters: Arc<Counters>,
+    pub toasts: Vec<Toast>,
+    /// The last layout (set by the binary from `tb-ui`).
+    pub geometry: Geometry,
+    grid: GridSize,
+    drag: Option<Drag>,
+    last_click: Option<(Instant, Hit)>,
+    pub pointer: (f32, f32),
+    held: Option<MouseButton>,
+    last_cell: Option<(PaneId, (u16, u16))>,
     home: PathBuf,
+    session_path: Option<PathBuf>,
+    pub quit: bool,
+    session_save_at: Option<Instant>,
+    config_reload_at: Option<Instant>,
+    theme_write_at: Option<Instant>,
 }
 
-fn win_size(g: GridSize) -> WinSize {
-    WinSize { cols: g.cols, rows: g.rows, cell_w: g.cell_w, cell_h: g.cell_h }
-}
-
-/// The branch (or short commit) checked out in the repository containing `cwd`. One small
-/// file read, no process (§6.5).
-pub fn git_branch(cwd: &Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let dot = dir.join(".git");
-        let head = if dot.is_dir() {
-            dot.join("HEAD")
-        } else if dot.is_file() {
-            // Worktrees and submodules: ".git" is a file pointing at the real git dir.
-            let s = std::fs::read_to_string(&dot).ok()?;
-            let gitdir = s.trim().strip_prefix("gitdir:")?.trim();
-            dir.join(gitdir).join("HEAD")
-        } else {
-            continue;
-        };
-        let s = std::fs::read_to_string(head).ok()?;
-        let s = s.trim();
-        return Some(match s.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => s.chars().take(7).collect(),
-        });
+/// The ANSI palette for a theme: the "glass night" colours on dark themes, a darker set
+/// on light ones; foreground, background and cursor from the theme.
+pub fn palette_for(tokens: &Tokens, theme: &ThemeConfig) -> Palette {
+    let h = |s: &str| Rgb::hex(s).unwrap();
+    let c = |c: tb_config::Color| Rgb::new(c.0[0], c.0[1], c.0[2]);
+    let ansi = if tokens.light {
+        [
+            "#3b3f51", "#c0392b", "#3f8a3a", "#b7791f", "#3a6ea5", "#8a4fb0", "#1f7a8c", "#6b6f80", "#5a5f73",
+            "#d0453a", "#4f9a4a", "#c98a2f", "#4a7eb5", "#9a5fc0", "#2f8a9c", "#2b2a27",
+        ]
+    } else {
+        [
+            "#1d202f", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6", "#414868",
+            "#ff7a93", "#b9f27c", "#ff9e64", "#7da6ff", "#c0a8ff", "#0db9d7", "#d7dae0",
+        ]
+    };
+    let mut a = [Rgb::new(0, 0, 0); 16];
+    for (i, s) in ansi.iter().enumerate() {
+        a[i] = h(s);
     }
-    None
+    Palette::new(a, c(theme.foreground), c(theme.pane.tint), c(theme.accent))
+}
+
+fn limits_of(c: &Config) -> Limits {
+    Limits { pane_bytes: c.pane_scrollback_bytes(), ..Limits::default() }
 }
 
 impl App {
     pub fn new(opts: AppOptions, io: Io, wake: Waker) -> io::Result<App> {
-        let palette = Arc::new(Palette::default());
-        let shell = tb_platform::default_shell();
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-        let version = env!("CARGO_PKG_VERSION");
-        let mut env: Vec<(String, String)> = vec![
-            ("TERM".into(), "xterm-256color".into()),
-            ("COLORTERM".into(), "truecolor".into()),
-            ("TERM_PROGRAM".into(), "tblocked".into()),
-            ("TERM_PROGRAM_VERSION".into(), version.into()),
-        ];
-        if std::env::var("LANG").ok().filter(|l| !l.is_empty()).is_none() {
-            env.push(("LANG".into(), "en_US.UTF-8".into()));
-        }
-
-        // Shell integration for zsh (§6.1); anything else runs as a plain terminal.
-        let pane_id = 1;
-        let is_zsh = shell.file_name().is_some_and(|n| n == "zsh");
-        let runtime = if is_zsh { integration(&mut env, pane_id) } else { None };
-
-        let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let pty = Arc::new(Pty::spawn(&SpawnOptions {
-            program: &shell,
-            login: true,
-            args: &[],
-            cwd: Some(&home),
-            env: &env_ref,
-            size: win_size(opts.grid),
-        })?);
-        let mut session = Session::new(opts.grid, palette.clone(), Limits::default());
-        if runtime.is_none() {
-            session.set_classic();
-        }
-        let shared = Arc::new(Mutex::new(TermShared { session, closed: false }));
-        let counters = Arc::new(Counters::default());
-        let source = io.add(Box::new(PtySource {
-            pty: pty.clone(),
-            shared: shared.clone(),
-            wake: wake.clone(),
-            counters: counters.clone(),
-            buf: vec![0u8; READ_CHUNK].into_boxed_slice(),
-        }));
+        let mut toasts = Vec::new();
         let now = Instant::now();
-        let mode = if runtime.is_some() { InputMode::Editing } else { InputMode::Classic };
-        Ok(App {
+        let mut toast = |text: String, error: bool| toasts.push(Toast { text, error, until: now + TOAST_FOR });
+
+        let (config, last_written) = match &opts.config_path {
+            Some(p) => {
+                let text = std::fs::read_to_string(p).ok();
+                match Config::load(p) {
+                    Ok((c, warnings)) => {
+                        for w in warnings {
+                            log::warn!("config: {w}");
+                            toast(format!("config.toml: {w}"), false);
+                        }
+                        (c, text)
+                    }
+                    Err(e) => {
+                        log::error!("config: {e}");
+                        toast(format!("config.toml not loaded (defaults in use): {e}"), true);
+                        (Config::default(), text)
+                    }
+                }
+            }
+            None => (Config::default(), None),
+        };
+        let (keymap, warnings) = Keymap::new(&config.keys);
+        for w in warnings {
+            toast(format!("config.toml: {w}"), false);
+        }
+        let tokens = Tokens::derive(&config.theme);
+        let palette = Arc::new(palette_for(&tokens, &config.theme));
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let watcher = opts.config_path.as_ref().and_then(|p| {
+            let flag = flag.clone();
+            let wake = wake.clone();
+            tb_config::Watcher::new(p, move || {
+                flag.store(true, Ordering::Release);
+                wake();
+            })
+            .map_err(|e| log::warn!("config hot reload unavailable: {e}"))
+            .ok()
+        });
+
+        let mut app = App {
             io,
-            pane: TerminalPane {
-                pty,
-                shared,
-                source,
-                runtime,
-                editor: Editor::default(),
-                commands: Commands::default(),
-                queued: VecDeque::new(),
-                sent_at_prompt: None,
-                last_submit: None,
-                spawned: now,
-                mode,
-                cwd: Some(home.clone()),
-                git_branch: git_branch(&home),
-                scroll: 0.0,
-                max_scroll: 0.0,
-            },
+            wake,
+            tabs: Vec::new(),
+            active: 0,
+            panes: HashMap::new(),
+            next_id: 1,
+            overlay: None,
+            config,
+            config_path: opts.config_path,
+            _watcher: watcher,
+            config_changed_flag: flag,
+            last_written,
+            config_changed: false,
+            tokens,
+            palette,
+            keymap,
             focused: true,
             blink: Blink { on: true, last_input: now, next_toggle: now + BLINK_INTERVAL },
-            scroll_accum: 0.0,
-            title: None,
-            exit_code: None,
-            counters,
-            palette,
             history: History::default(),
             history_rx: None,
-            notice: None,
-            wake,
+            counters: Arc::new(Counters::default()),
+            toasts,
+            geometry: Geometry::default(),
+            grid: opts.grid,
+            drag: None,
+            last_click: None,
+            pointer: (0.0, 0.0),
+            held: None,
+            last_cell: None,
             home,
-        })
-    }
-
-    /// Write to the shell; whatever would block is queued on the IO thread.
-    pub fn write_pty(&self, bytes: &[u8]) {
-        let mut done = 0;
-        while done < bytes.len() {
-            match self.pane.pty.write(&bytes[done..]) {
-                Ok(n) => done += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => {
-                    log::warn!("pty write failed: {e}");
-                    return;
-                }
-            }
-        }
-        if done < bytes.len() {
-            self.io.write(self.pane.source, bytes[done..].to_vec());
-        }
-    }
-
-    /// Run a command as if typed into the editor and submitted (`--run`). Queued until the
-    /// shell is ready.
-    /// The shell sits at a prompt with nothing queued: input typed now goes to the editor.
-    pub fn idle_at_prompt(&self) -> bool {
-        let t = self.pane.term();
-        self.pane.mode == InputMode::Editing
-            && self.pane.queued.is_empty()
-            && matches!(t.session.phase, Phase::Prompt | Phase::Input)
-            && self.pane.sent_at_prompt.is_none_or(|p| t.session.prompts > p)
-    }
-
-    pub fn run_command(&mut self, cmd: &str) {
-        if self.pane.integrated() && self.pane.mode == InputMode::Editing {
-            self.submit(cmd.to_string());
-        } else {
-            self.write_pty(format!("{cmd}\r").as_bytes());
-        }
-    }
-
-    fn submit(&mut self, text: String) {
-        self.history.push(&text);
-        self.pane.scroll = 0.0;
-        self.pane.queued.push_back(text);
-        self.flush_queue();
-    }
-
-    /// Send the next queued command if the shell sits at a prompt it hasn't been sent one
-    /// for yet.
-    fn flush_queue(&mut self) {
-        let (phase, prompts) = {
-            let t = self.pane.term();
-            (t.session.phase, t.session.prompts)
+            session_path: opts.session_path,
+            quit: false,
+            session_save_at: None,
+            config_reload_at: None,
+            theme_write_at: None,
         };
-        let ready = matches!(phase, Phase::Prompt | Phase::Input) && self.pane.sent_at_prompt.is_none_or(|p| prompts > p);
-        if ready && let Some(text) = self.pane.queued.pop_front() {
-            self.pane.sent_at_prompt = Some(prompts);
-            self.send_submit(text);
-        }
-    }
 
-    fn send_submit(&mut self, text: String) {
-        let Some(rt) = &self.pane.runtime else { return };
-        if let Err(e) = rt.write_command(&text) {
-            log::error!("cannot write the command file: {e}");
-            self.notice = Some((format!("cannot submit: {e}"), Instant::now()));
-            return;
-        }
-        self.pane.term().session.submitted(&text);
-        self.write_pty(tb_shell::SUBMIT_KEY);
-        self.pane.last_submit = Some(text);
-    }
-
-    fn editor_action(&mut self, action: Action) -> bool {
-        let p = &mut self.pane;
-        let cwd = p.cwd.as_deref().unwrap_or(&self.home);
-        let mut ctx = Ctx { history: &self.history, cwd, commands: &mut p.commands };
-        match p.editor.handle(action, &mut ctx) {
-            Outcome::Ignored => false,
-            Outcome::Changed => {
-                p.scroll = 0.0;
-                true
-            }
-            Outcome::Submit(text) => {
-                self.submit(text);
-                true
-            }
-        }
-    }
-
-    fn clear_blocks(&mut self) -> bool {
-        self.pane.term().session.clear_blocks();
-        self.pane.scroll = 0.0;
-        true
-    }
-
-    fn paste(&mut self, text: String) -> bool {
-        if self.pane.mode == InputMode::Editing {
-            return self.editor_action(Action::Insert(text.replace("\r\n", "\n").replace('\r', "\n")));
-        }
-        let bracketed = self.pane.term().session.emu.modes().bracketed_paste;
-        // Terminals send newlines as CR; strip ESC so pasted text can't end the bracket.
-        let body = text.replace("\r\n", "\r").replace('\n', "\r").replace('\x1b', "");
-        let mut bytes = Vec::with_capacity(body.len() + 12);
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[200~");
-        }
-        bytes.extend_from_slice(body.as_bytes());
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[201~");
-        }
-        let redraw = self.snap_to_bottom();
-        self.write_pty(&bytes);
-        redraw
-    }
-
-    /// ⌘ shortcuts: never reach the PTY (§7.2).
-    fn command_key(&mut self, key: &Key, mods: &Mods) -> bool {
-        let editing = self.pane.mode == InputMode::Editing;
-        let select = mods.shift;
-        let mv = |motion| Action::Move { motion, select };
-        let action = match key {
-            Key::Char(c) => match c.to_lowercase().as_str() {
-                "k" => return self.clear_blocks(),
-                "v" => {
-                    return match tb_platform::clipboard::get_text() {
-                        Some(t) => self.paste(t),
-                        None => false,
-                    };
-                }
-                "c" | "x" if editing => {
-                    if let Some(t) = self.pane.editor.selected_text() {
-                        tb_platform::clipboard::set_text(t);
-                    }
-                    if c.eq_ignore_ascii_case("x") { Action::Backspace } else { return false }
-                }
-                "a" => Action::SelectAll,
-                "z" if mods.shift => Action::Redo,
-                "z" => Action::Undo,
-                _ => return false,
-            },
-            Key::Left => mv(Motion::LineStart),
-            Key::Right => mv(Motion::LineEnd),
-            // ⌘↑ / ⌘↓ are block selection (FEATURES §3), arriving in Phase 3.
-            Key::Backspace => Action::DeleteToLineStart,
-            Key::Delete => Action::DeleteToLineEnd,
-            _ => return false,
-        };
-        // ⌘X with no selection must not delete a character.
-        if action == Action::Backspace && self.pane.editor.selection().is_none() {
-            return false;
-        }
-        editing && self.editor_action(action)
-    }
-
-    fn editor_key(&mut self, key: Key, text: Option<String>, mods: Mods) -> bool {
-        let select = mods.shift;
-        let mv = |motion| Some(Action::Move { motion, select });
-        let action = match key {
-            Key::Enter if mods.shift => Some(Action::Newline),
-            Key::Enter => Some(Action::Submit),
-            Key::Tab if mods.shift => Some(Action::CompleteBack),
-            Key::Tab => Some(Action::Complete),
-            Key::Backspace if mods.alt() || mods.ctrl => Some(Action::DeleteWordBack),
-            Key::Backspace => Some(Action::Backspace),
-            Key::Delete if mods.alt() => Some(Action::DeleteWordForward),
-            Key::Delete => Some(Action::Delete),
-            Key::Left if mods.alt() => mv(Motion::WordLeft),
-            Key::Right if mods.alt() => mv(Motion::WordRight),
-            Key::Left => mv(Motion::Left),
-            Key::Right => mv(Motion::Right),
-            Key::Up => mv(Motion::Up),
-            Key::Down => mv(Motion::Down),
-            Key::Home => mv(Motion::LineStart),
-            Key::End => mv(Motion::LineEnd),
-            Key::Escape => Some(Action::Escape),
-            Key::Space if !mods.ctrl => Some(Action::Insert(" ".into())),
-            Key::Char(c) if mods.ctrl => match c.to_lowercase().as_str() {
-                "c" => Some(Action::Clear),
-                "d" => {
-                    // ^D on an empty input: exit the shell, like any terminal.
-                    if self.pane.editor.is_empty() {
-                        self.write_pty(b"\x04");
-                    }
-                    None
-                }
-                "a" => mv(Motion::LineStart),
-                "e" => mv(Motion::LineEnd),
-                "k" => Some(Action::DeleteToLineEnd),
-                "u" => Some(Action::DeleteToLineStart),
-                "w" => Some(Action::DeleteWordBack),
-                "l" => return self.clear_blocks(),
-                _ => None,
-            },
-            // Left ⌥ + letter: emacs-style word keys (right ⌥ composes characters).
-            Key::Char(c) if mods.alt_left => match c.as_str() {
-                "b" => mv(Motion::WordLeft),
-                "f" => mv(Motion::WordRight),
-                "d" => Some(Action::DeleteWordForward),
-                _ => None,
-            },
-            Key::Char(c) => Some(Action::Insert(text.unwrap_or(c))),
-            _ => None,
-        };
-        action.is_some_and(|a| self.editor_action(a))
-    }
-
-    /// Handle one input event. Returns true if the window needs a redraw.
-    pub fn handle(&mut self, event: InputEvent) -> bool {
-        match event {
-            InputEvent::Key { key, text, mods } => {
-                let was_off = !self.blink.on;
-                self.blink.reset(Instant::now());
-                let redraw = if mods.cmd {
-                    self.command_key(&key, &mods)
-                } else if self.pane.mode == InputMode::Editing {
-                    self.editor_key(key, text, mods)
-                } else {
-                    let modes = self.pane.term().session.emu.modes();
-                    match keys::encode(&key, text.as_deref(), &mods, &modes) {
-                        Some(bytes) => {
-                            let r = self.snap_to_bottom();
-                            self.write_pty(&bytes);
-                            r
-                        }
-                        None => false,
-                    }
-                };
-                redraw || was_off
-            }
-            InputEvent::Paste(text) => {
-                self.blink.reset(Instant::now());
-                self.paste(text)
-            }
-            InputEvent::Scroll { lines, cell, mods } => self.scroll(lines, cell, mods),
-            InputEvent::Mouse { kind, cell, mods } => {
-                let raw = matches!(self.pane.mode, InputMode::FullScreen | InputMode::Running | InputMode::Classic);
-                let modes = self.pane.term().session.emu.modes();
-                // ⇧ bypasses mouse reporting (reserved for our own selection).
-                if raw
-                    && modes.mouse
-                    && !mods.shift
-                    && let Some(cell) = cell
-                    && let Some(bytes) = keys::encode_mouse(kind, cell, &mods, &modes)
-                {
-                    self.write_pty(&bytes);
-                }
-                false
-            }
-            InputEvent::Focus(focused) => {
-                self.focused = focused;
-                self.blink.reset(Instant::now());
-                true
-            }
-        }
-    }
-
-    fn scroll(&mut self, lines: f32, cell: Option<(u16, u16)>, mods: Mods) -> bool {
-        self.scroll_accum += lines;
-        let whole = self.scroll_accum.trunc() as i32;
-        if whole == 0 {
-            return false;
-        }
-        self.scroll_accum -= whole as f32;
-        let mode = self.pane.mode;
-        let modes = self.pane.term().session.emu.modes();
-        let raw = matches!(mode, InputMode::FullScreen | InputMode::Running | InputMode::Classic);
-        if raw && modes.mouse && !mods.shift && let Some(cell) = cell {
-            let mut bytes = Vec::new();
-            for _ in 0..whole.unsigned_abs() {
-                bytes.extend(keys::encode_wheel(whole > 0, cell, &mods, &modes).unwrap_or_default());
-            }
-            self.write_pty(&bytes);
-            return false;
-        }
-        match mode {
-            InputMode::FullScreen => {
-                // Alternate scroll: full-screen apps without mouse support get arrows.
-                let arrow: &[u8] = match (whole > 0, modes.app_cursor) {
-                    (true, true) => b"\x1bOA",
-                    (true, false) => b"\x1b[A",
-                    (false, true) => b"\x1bOB",
-                    (false, false) => b"\x1b[B",
-                };
-                self.write_pty(&arrow.repeat(whole.unsigned_abs() as usize));
-                false
-            }
-            InputMode::Classic => {
-                self.pane.term().session.emu.scroll(whole);
-                true
-            }
-            InputMode::Editing | InputMode::Running => {
-                let before = self.pane.scroll;
-                self.pane.scroll = (self.pane.scroll + whole as f32).clamp(0.0, self.pane.max_scroll.max(0.0));
-                self.pane.scroll != before
-            }
-        }
-    }
-
-    fn snap_to_bottom(&mut self) -> bool {
-        let mut redraw = self.pane.scroll != 0.0;
-        self.pane.scroll = 0.0;
-        let mut t = self.pane.term();
-        if t.session.emu.display_offset() > 0 {
-            t.session.emu.scroll_to_bottom();
-            redraw = true;
-        }
-        redraw
-    }
-
-    pub fn resize(&mut self, grid: GridSize) {
-        let mut t = self.pane.term();
-        if t.session.emu.size() == grid {
-            return;
-        }
-        t.session.resize(grid);
-        drop(t);
-        if let Err(e) = self.pane.pty.resize(win_size(grid)) {
-            log::warn!("pty resize failed: {e}");
-        }
-    }
-
-    /// Called on wake: collects what the IO thread changed. Returns true if a redraw is due.
-    pub fn poll(&mut self) -> bool {
-        let mut t = self.pane.term();
-        let dirty = std::mem::take(&mut t.session.dirty);
-        let marks = std::mem::take(&mut t.session.marks_changed);
-        if let Some(title) = t.session.emu.take_title() {
-            self.title = title;
-        }
-        let messages = std::mem::take(&mut t.session.messages);
-        let cwd = t.session.cwd.clone();
-        let phase = t.session.phase;
-        let mode = mode_of(&t.session);
-        let closed = t.closed;
-        drop(t);
-
-        let mut redraw = dirty || marks;
-        if closed && self.exit_code.is_none() {
-            self.exit_code = Some(self.pane.pty.try_wait().unwrap_or(0));
-        }
-        for m in messages {
-            redraw |= self.on_message(tb_shell::parse_message(&m));
-        }
-        if let Some(rx) = &self.history_rx
-            && let Ok(entries) = rx.try_recv()
+        if app.config.general.restore_session
+            && let Some(file) = app.session_path.as_deref().and_then(session::load)
         {
-            self.history.merge_file(entries);
-            self.history_rx = None;
+            app.restore(&file);
         }
-        if marks && matches!(phase, Phase::Prompt | Phase::Input) {
-            if cwd.is_some() && cwd != self.pane.cwd {
-                self.pane.cwd = cwd;
-            }
-            // Re-read at every prompt: a command may have switched branches.
-            self.pane.git_branch = self.pane.cwd.as_deref().and_then(git_branch);
-            self.flush_queue();
+        if app.tabs.is_empty() {
+            let home = app.home.clone();
+            let id = app.spawn(&home)?;
+            app.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None });
         }
-        if mode != self.pane.mode {
-            if mode == InputMode::Running || mode == InputMode::FullScreen {
-                self.pane.scroll = 0.0;
-            }
-            self.pane.mode = mode;
-            redraw = true;
-        }
-        redraw
+        Ok(app)
     }
 
-    fn on_message(&mut self, m: Message) -> bool {
-        match m {
-            Message::Hello(_) => false,
-            Message::Path(p) => {
-                self.pane.commands.set_path(&p);
-                false
-            }
-            Message::Names => {
-                if let Some(rt) = &self.pane.runtime {
-                    self.pane.commands.set_shell_names(rt.read_names());
-                }
-                false
-            }
-            Message::HistFile(path) => {
-                if self.history_rx.is_none() && self.history.len() < 2 {
-                    let (tx, rx) = mpsc::channel();
-                    let wake = self.wake.clone();
-                    let spawned = std::thread::Builder::new().name("tb-history".into()).spawn(move || {
-                        let entries = tb_shell::read_history(&path).unwrap_or_default();
-                        let _ = tx.send(entries);
-                        wake();
-                    });
-                    if spawned.is_ok() {
-                        self.history_rx = Some(rx);
+    fn restore(&mut self, file: &session::SessionFile) {
+        for t in &file.tabs {
+            let mut failed = false;
+            let tree = Tree::from_spec(&t.root, &mut |leaf: &LeafSpec| {
+                let cwd = leaf.cwd.as_deref().map(|c| session::expand(c, &self.home)).filter(|p| p.is_dir());
+                let cwd = cwd.unwrap_or_else(|| self.home.clone());
+                match self.spawn(&cwd) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        log::error!("restoring a pane: {e}");
+                        failed = true;
+                        0
                     }
                 }
-                false
-            }
-            Message::Continuation => {
-                // The command was incomplete (an open quote or `for` without `done`).
-                // Cancel zsh's continuation prompt and hand the text back for editing.
-                self.write_pty(b"\x03");
-                if let Some(text) = self.pane.last_submit.take() {
-                    self.pane.editor.set_text(&text);
+            });
+            let Some(mut tree) = tree else { continue };
+            if failed {
+                // Drop the panes that failed to spawn (id 0).
+                while tree.contains(0) && tree.remove(0) == Removed::Done {}
+                if tree.leaves().iter().all(|&p| p == 0) {
+                    continue;
                 }
-                self.notice = Some(("incomplete command: finish it, then ↩ (⇧↩ adds a line)".into(), Instant::now()));
-                true
             }
-            Message::Unknown(s) => {
-                log::debug!("unknown integration message: {s}");
-                false
-            }
+            let leaves = tree.leaves();
+            let focused = leaves.get(t.focused).copied().unwrap_or(leaves[0]);
+            self.tabs.push(Tab { tree, focused, magnify: None });
+        }
+        self.active = file.active.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn spawn(&mut self, cwd: &Path) -> io::Result<PaneId> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let ctx = terminal::SpawnCtx {
+            io: &self.io,
+            wake: &self.wake,
+            palette: &self.palette,
+            limits: limits_of(&self.config),
+            counters: &self.counters,
+        };
+        let pane = TerminalPane::spawn(id, self.grid, cwd, &ctx)?;
+        log::info!("pane {id}: shell pid {}", pane.shell_pid());
+        self.panes.insert(id, pane);
+        Ok(id)
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn focused_id(&self) -> PaneId {
+        self.tab().focused
+    }
+
+    pub fn focused_pane(&self) -> &TerminalPane {
+        &self.panes[&self.focused_id()]
+    }
+
+    pub fn focused_pane_mut(&mut self) -> &mut TerminalPane {
+        let id = self.focused_id();
+        self.panes.get_mut(&id).unwrap()
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn config_path(&self) -> Option<&Path> {
+        self.config_path.as_deref()
+    }
+
+    /// A tab's label: the title or cwd of its focused pane.
+    pub fn tab_title(&self, i: usize) -> String {
+        let Some(p) = self.tabs.get(i).and_then(|t| self.panes.get(&t.focused)) else { return String::new() };
+        if let Some(t) = p.title.as_deref().filter(|t| !t.is_empty()) {
+            return t.to_string();
+        }
+        match p.cwd.as_deref() {
+            Some(c) if c == self.home => "~".into(),
+            Some(c) => c.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
+            None => "terminal".into(),
         }
     }
 
@@ -736,79 +379,736 @@ impl App {
         !self.focused || self.blink.on
     }
 
-    fn startup_deadline(&self) -> Option<Instant> {
-        let t = self.pane.term();
-        (t.session.phase == Phase::Startup && !t.session.integrated).then_some(self.pane.spawned + INTEGRATION_TIMEOUT)
+    pub fn magnified(&self) -> Option<PaneId> {
+        self.tab().magnify.filter(|m| !m.closing).map(|m| m.pane)
+    }
+
+    // ------------------------------------------------------------ layout
+
+    /// Take a new layout from `tb-ui`: resize the visible panes' PTYs.
+    pub fn set_geometry(&mut self, g: Geometry) {
+        for pg in &g.panes {
+            if let Some(p) = self.panes.get_mut(&pg.id) {
+                p.resize(pg.grid);
+            }
+        }
+        if let Some(pg) = g.panes.first() {
+            self.grid = pg.grid;
+        }
+        self.geometry = g;
+    }
+
+    /// After drawing: per-pane scroll range and live-screen origin.
+    pub fn after_frame(&mut self, pane: PaneId, max_scroll: f32, screen_origin: Option<(f32, f32)>) {
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.max_scroll = max_scroll;
+            p.screen_origin = screen_origin;
+        }
+    }
+
+    fn layout_changed(&mut self) {
+        if self.session_path.is_some() {
+            self.session_save_at = Some(Instant::now() + SESSION_SAVE_DELAY);
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    pub fn dispatch(&mut self, action: Action) -> bool {
+        match action {
+            Action::NewTab => {
+                let cwd = self.focused_cwd();
+                match self.spawn(&cwd) {
+                    Ok(id) => {
+                        self.tabs.push(Tab { tree: Tree::new(id), focused: id, magnify: None });
+                        self.active = self.tabs.len() - 1;
+                        self.layout_changed();
+                    }
+                    Err(e) => self.toast(format!("cannot start a shell: {e}"), true),
+                }
+            }
+            Action::ClosePane => {
+                let id = self.focused_id();
+                self.close_pane(id);
+            }
+            Action::PrevTab => self.active = (self.active + self.tabs.len() - 1) % self.tabs.len(),
+            Action::NextTab => self.active = (self.active + 1) % self.tabs.len(),
+            Action::GotoTab(n) => {
+                // ⌘9 is the last tab, as in browsers and Wave.
+                let i = if n == 9 { self.tabs.len() - 1 } else { n as usize - 1 };
+                if i >= self.tabs.len() {
+                    return false;
+                }
+                self.active = i;
+            }
+            Action::SplitRight => self.split(Dir::Row),
+            Action::SplitDown => self.split(Dir::Col),
+            Action::NewPane => {
+                let id = self.focused_id();
+                let dir = match self.geometry.pane(id) {
+                    Some(g) if g.rect.h > g.rect.w => Dir::Col,
+                    _ => Dir::Row,
+                };
+                self.split(dir);
+            }
+            Action::Focus(d) => {
+                if self.magnified().is_some() {
+                    return false;
+                }
+                match tb_layout::neighbor(&self.geometry.placed(), self.focused_id(), d) {
+                    Some(p) => self.focus(p),
+                    None => return false,
+                }
+            }
+            Action::FocusPane(n) => {
+                if self.magnified().is_some() {
+                    return false;
+                }
+                match self.tab().tree.leaves().get(n as usize - 1) {
+                    Some(&p) => self.focus(p),
+                    None => return false,
+                }
+            }
+            Action::Magnify => {
+                let id = self.focused_id();
+                self.toggle_magnify(id);
+            }
+            Action::ThemeDrawer => {
+                self.overlay = match self.overlay {
+                    Some(Overlay::Theme(_)) => None,
+                    _ => Some(Overlay::Theme(ThemeEditor::default())),
+                };
+            }
+            Action::ClearBlocks => {
+                self.focused_pane_mut().clear_blocks();
+            }
+            Action::Quit => self.quit = true,
+        }
+        true
+    }
+
+    fn focused_cwd(&self) -> PathBuf {
+        self.panes.get(&self.focused_id()).and_then(|p| p.cwd.clone()).unwrap_or_else(|| self.home.clone())
+    }
+
+    fn focus(&mut self, pane: PaneId) {
+        let t = &mut self.tabs[self.active];
+        if t.tree.contains(pane) {
+            t.focused = pane;
+        }
+    }
+
+    fn split(&mut self, dir: Dir) {
+        let cwd = self.focused_cwd();
+        let target = self.focused_id();
+        // Splitting a magnified pane restores it first.
+        self.tabs[self.active].magnify = None;
+        match self.spawn(&cwd) {
+            Ok(id) => {
+                let t = &mut self.tabs[self.active];
+                t.tree.split(target, id, dir);
+                t.focused = id;
+                self.layout_changed();
+            }
+            Err(e) => self.toast(format!("cannot start a shell: {e}"), true),
+        }
+    }
+
+    pub fn toggle_magnify(&mut self, pane: PaneId) {
+        let now = Instant::now();
+        let t = &mut self.tabs[self.active];
+        match t.magnify {
+            Some(m) if !m.closing => {
+                // Reverse from wherever the animation is.
+                let p = m.progress(now);
+                let started = now - MAGNIFY_DURATION.mul_f32(1.0 - inverse_ease(p));
+                t.magnify = Some(Magnify { pane: m.pane, started, closing: true });
+            }
+            other => {
+                let p = other.map_or(0.0, |m| m.progress(now));
+                let started = now - MAGNIFY_DURATION.mul_f32(inverse_ease(p));
+                t.focused = pane;
+                t.magnify = Some(Magnify { pane, started, closing: false });
+            }
+        }
+    }
+
+    /// Close a pane (⌘W, its ✕, or its shell exited). Its space goes back per
+    /// FEATURES §2; the last pane of a tab closes the tab; the last tab quits.
+    pub fn close_pane(&mut self, pane: PaneId) {
+        let Some(ti) = self.tabs.iter().position(|t| t.tree.contains(pane)) else { return };
+        if self.tabs.len() == 1 && self.panes.len() == 1 {
+            // The last pane: quit. State stays valid until the window goes away.
+            self.quit = true;
+            return;
+        }
+        let t = &mut self.tabs[ti];
+        let leaves = t.tree.leaves();
+        let idx = leaves.iter().position(|&p| p == pane).unwrap_or(0);
+        let heir = t
+            .tree
+            .split_from(pane)
+            .filter(|p| t.tree.contains(*p))
+            .or_else(|| if idx > 0 { leaves.get(idx - 1).copied() } else { leaves.get(1).copied() });
+        if t.magnify.is_some_and(|m| m.pane == pane) {
+            t.magnify = None;
+        }
+        match t.tree.remove(pane) {
+            Removed::Last => {
+                self.tabs.remove(ti);
+                if self.active > ti || self.active >= self.tabs.len() {
+                    self.active = self.active.saturating_sub(1);
+                }
+            }
+            Removed::Done => {
+                if t.focused == pane
+                    && let Some(h) = heir
+                {
+                    t.focused = h;
+                }
+            }
+            Removed::NotFound => {}
+        }
+        self.panes.remove(&pane);
+        self.last_cell = None;
+        self.layout_changed();
+    }
+
+    pub fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.quit = true;
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        for p in tab.tree.leaves() {
+            self.panes.remove(&p);
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.layout_changed();
+    }
+
+    fn toast(&mut self, text: String, error: bool) {
+        self.toasts.retain(|t| t.text != text);
+        self.toasts.push(Toast { text, error, until: Instant::now() + TOAST_FOR });
+    }
+
+    // ------------------------------------------------------------ theme
+
+    /// Apply a theme now; write it to config.toml shortly after (if `persist`).
+    pub fn set_theme(&mut self, theme: ThemeConfig, persist: bool) {
+        let theme = theme.clamped();
+        if theme == self.config.theme {
+            return;
+        }
+        self.tokens = Tokens::derive(&theme);
+        self.palette = Arc::new(palette_for(&self.tokens, &theme));
+        for p in self.panes.values() {
+            p.set_palette(self.palette.clone());
+        }
+        self.config.theme = theme;
+        if persist && self.config_path.is_some() {
+            self.theme_write_at = Some(Instant::now() + THEME_WRITE_DELAY);
+        }
+    }
+
+    fn write_theme(&mut self) {
+        let Some(path) = self.config_path.clone() else { return };
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        match tb_config::with_theme(&old, &self.config.theme) {
+            Ok(text) => match tb_config::write_atomic(&path, text.as_bytes()) {
+                Ok(()) => self.last_written = Some(text),
+                Err(e) => self.toast(format!("cannot write {}: {e}", path.display()), true),
+            },
+            Err(e) => self.toast(format!("config.toml has a syntax error; theme not saved: {e}"), true),
+        }
+    }
+
+    fn theme_hit(&mut self, hit: ThemeHit, rect: Rect) -> bool {
+        let mut theme = self.config.theme.clone();
+        // Clicking anywhere ends colour typing.
+        if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+            ed.editing = None;
+        }
+        match hit {
+            ThemeHit::Close => self.overlay = None,
+            ThemeHit::Preset(i) => {
+                if let Some(t) = tb_config::PRESETS.get(i).and_then(|n| tb_config::preset(n)) {
+                    // Keep the user's ghost and window opacity: presets don't define them.
+                    let mut t = ThemeConfig { suggestion_opacity: theme.suggestion_opacity, ..t };
+                    t.background.opacity = theme.background.opacity;
+                    theme = t;
+                }
+            }
+            ThemeHit::Kind(k) => {
+                theme.background.kind = k;
+                theme.mark_edited();
+            }
+            ThemeHit::Color(f) => {
+                if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+                    ed.editing = Some((f, f.get(&theme).to_string()[1..].to_string()));
+                }
+            }
+            ThemeHit::Slider(f) => {
+                self.drag = Some(Drag::Slider { field: f, track: rect });
+                f.set_frac(&mut theme, (self.pointer.0 - rect.x) / rect.w.max(1.0));
+                theme.mark_edited();
+            }
+        }
+        self.set_theme(theme, true);
+        true
+    }
+
+    /// Keys while a colour is being typed. Returns None if not consumed.
+    fn color_key(&mut self, key: &Key, text: Option<&str>, mods: &Mods) -> Option<bool> {
+        let Some(Overlay::Theme(ThemeEditor { editing: Some((field, buf)) })) = &mut self.overlay else { return None };
+        let field = *field;
+        if mods.cmd {
+            return None;
+        }
+        match key {
+            Key::Escape | Key::Enter | Key::Tab => {
+                if let Some(Overlay::Theme(ed)) = &mut self.overlay {
+                    ed.editing = None;
+                }
+                return Some(true);
+            }
+            Key::Backspace => {
+                buf.pop();
+            }
+            Key::Char(_) => {
+                let t = text.unwrap_or_default().trim_start_matches('#');
+                for c in t.chars().filter(|c| c.is_ascii_hexdigit()) {
+                    if buf.len() < 6 {
+                        buf.push(c.to_ascii_lowercase());
+                    }
+                }
+            }
+            _ => return Some(false),
+        }
+        if buf.len() == 6
+            && let Some(c) = tb_config::Color::parse(&format!("#{buf}"))
+        {
+            let mut theme = self.config.theme.clone();
+            field.set(&mut theme, c);
+            theme.mark_edited();
+            self.set_theme(theme, true);
+        }
+        Some(true)
+    }
+
+    // ------------------------------------------------------------ input
+
+    /// Handle one input event. Returns true if the window needs a redraw.
+    pub fn handle(&mut self, event: InputEvent) -> bool {
+        match event {
+            InputEvent::Key { key, text, mods } => {
+                let was_off = !self.blink.on;
+                self.blink.reset(Instant::now());
+                self.key(key, text, mods) || was_off
+            }
+            InputEvent::Paste(text) => {
+                self.blink.reset(Instant::now());
+                let (home, history) = (self.home.clone(), &mut self.history);
+                let id = self.tabs[self.active].focused;
+                self.panes.get_mut(&id).is_some_and(|p| p.paste(text, history, &home))
+            }
+            InputEvent::Scroll { lines, mods, .. } => self.wheel(lines, mods),
+            InputEvent::Mouse { kind, mods, .. } => match kind {
+                MouseKind::Press(b) => self.pointer_down(b, mods),
+                MouseKind::Release(b) => self.pointer_up(b, mods),
+                MouseKind::Move(_) => self.pointer_moved(self.pointer, mods),
+            },
+            InputEvent::Focus(focused) => {
+                self.focused = focused;
+                self.blink.reset(Instant::now());
+                true
+            }
+        }
+    }
+
+    /// The routing algorithm of ARCHITECTURE §7.3.
+    fn key(&mut self, key: Key, text: Option<String>, mods: Mods) -> bool {
+        // 1. The overlay.
+        if let Some(r) = self.color_key(&key, text.as_deref(), &mods) {
+            return r;
+        }
+        if key == Key::Escape && self.overlay.is_some() && !mods.cmd {
+            self.overlay = None;
+            return true;
+        }
+        // 2. The keymap.
+        if let Some(a) = self.keymap.lookup(&key, &mods) {
+            return self.dispatch(a);
+        }
+        // 3. Pane layers arrive in Phase 3 (search bar, line filter, block selection).
+        // 4. The focused pane.
+        let id = self.tabs[self.active].focused;
+        let home = self.home.clone();
+        let Some(p) = self.panes.get_mut(&id) else { return false };
+        if mods.cmd {
+            return p.command_key(&key, &mods, &mut self.history, &home);
+        }
+        let esc = key == Key::Escape;
+        let (handled, redraw) = p.key(key, text, mods, &mut self.history, &home);
+        if esc && !handled && self.magnified() == Some(id) {
+            self.toggle_magnify(id);
+            return true;
+        }
+        redraw
+    }
+
+    fn cell_at(&self, pane: PaneId, (x, y): (f32, f32)) -> Option<(u16, u16)> {
+        let p = self.panes.get(&pane)?;
+        let (ox, oy) = p.screen_origin?;
+        let cell = self.geometry.cell?;
+        let (col, row) = ((x - ox) / cell.width, (y - oy) / cell.height);
+        let g = p.grid;
+        (col >= 0.0 && row >= 0.0 && (col as u16) < g.cols && (row as u16) < g.rows).then_some((col as u16, row as u16))
+    }
+
+    fn pane_under(&self, pos: (f32, f32)) -> Option<PaneId> {
+        match self.geometry.hit(pos.0, pos.1)?.1 {
+            Hit::PaneBody(p) | Hit::PaneHeader(p) | Hit::PaneButton(p, _) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn pointer_moved(&mut self, pos: (f32, f32), mods: Mods) -> bool {
+        self.pointer = pos;
+        match &mut self.drag {
+            Some(Drag::Gap { index, last }) => {
+                let index = *index;
+                let Some(gap) = self.geometry.gaps.get(index).cloned() else { return false };
+                let delta = if gap.dir == Dir::Row { pos.0 - last.0 } else { pos.1 - last.1 };
+                *last = pos;
+                let min = MIN_PANE * self.geometry.scale.max(1.0);
+                return self.tabs[self.active].tree.drag_gap(&gap.path, gap.index, delta, gap.span, min);
+            }
+            Some(Drag::Slider { field, track }) => {
+                let (field, track) = (*field, *track);
+                let mut theme = self.config.theme.clone();
+                field.set_frac(&mut theme, (pos.0 - track.x) / track.w.max(1.0));
+                theme.mark_edited();
+                self.set_theme(theme, true);
+                return true;
+            }
+            None => {}
+        }
+        // Mouse reporting to the pane under the pointer, when the cell changes.
+        let Some(pane) = self.pane_under(pos).filter(|p| *p == self.focused_id()) else { return false };
+        let cell = self.cell_at(pane, pos);
+        if cell.is_some() && cell != self.last_cell.filter(|(p, _)| *p == pane).map(|(_, c)| c) {
+            self.last_cell = cell.map(|c| (pane, c));
+            let held = self.held;
+            if let Some(p) = self.panes.get_mut(&pane) {
+                return p.mouse(MouseKind::Move(held), cell, mods);
+            }
+        }
+        false
+    }
+
+    pub fn pointer_down(&mut self, button: MouseButton, mods: Mods) -> bool {
+        self.held = Some(button);
+        let Some((rect, hit)) = self.geometry.hit(self.pointer.0, self.pointer.1) else { return false };
+        let now = Instant::now();
+        let double = button == MouseButton::Left
+            && self.last_click.as_ref().is_some_and(|(t, h)| now.duration_since(*t) < DOUBLE_CLICK && *h == hit);
+        self.last_click = if double { None } else { Some((now, hit.clone())) };
+        if button != MouseButton::Left {
+            // Right/middle clicks only matter to programs with mouse reporting.
+            if let Hit::PaneBody(p) = hit {
+                let cell = self.cell_at(p, self.pointer);
+                return self.panes.get_mut(&p).is_some_and(|t| t.mouse(MouseKind::Press(button), cell, mods));
+            }
+            return false;
+        }
+        // Clicking outside the colour field ends typing in it.
+        if !matches!(hit, Hit::Theme(_))
+            && let Some(Overlay::Theme(ed)) = &mut self.overlay
+        {
+            ed.editing = None;
+        }
+        match hit {
+            Hit::Tab(i) => {
+                self.active = i.min(self.tabs.len() - 1);
+                true
+            }
+            Hit::TabClose(i) => {
+                self.close_tab(i);
+                true
+            }
+            Hit::Action(a) => self.dispatch(a),
+            Hit::PaneHeader(p) => {
+                self.focus(p);
+                if double {
+                    self.toggle_magnify(p);
+                }
+                true
+            }
+            Hit::PaneButton(p, PaneButton::Magnify) => {
+                self.toggle_magnify(p);
+                true
+            }
+            Hit::PaneButton(p, PaneButton::Close) => {
+                self.close_pane(p);
+                true
+            }
+            Hit::PaneBody(p) => {
+                if self.focused_id() != p {
+                    self.focus(p);
+                    return true;
+                }
+                let cell = self.cell_at(p, self.pointer);
+                self.panes.get_mut(&p).is_some_and(|t| t.mouse(MouseKind::Press(button), cell, mods))
+            }
+            Hit::Gap(i) => {
+                if double {
+                    let Some(gap) = self.geometry.gaps.get(i).cloned() else { return false };
+                    let changed = self.tabs[self.active].tree.equalize(&gap.path, gap.index);
+                    self.layout_changed();
+                    return changed;
+                }
+                self.drag = Some(Drag::Gap { index: i, last: self.pointer });
+                false
+            }
+            Hit::MagnifyBackdrop => {
+                if let Some(p) = self.magnified() {
+                    self.toggle_magnify(p);
+                }
+                true
+            }
+            Hit::Theme(h) => self.theme_hit(h, rect),
+            Hit::Drawer => true,
+        }
+    }
+
+    pub fn pointer_up(&mut self, button: MouseButton, mods: Mods) -> bool {
+        self.held = None;
+        match self.drag.take() {
+            Some(Drag::Gap { .. }) => {
+                self.layout_changed();
+                return true;
+            }
+            Some(Drag::Slider { .. }) => return true,
+            None => {}
+        }
+        let Some(p) = self.pane_under(self.pointer).filter(|p| *p == self.focused_id()) else { return false };
+        let cell = self.cell_at(p, self.pointer);
+        self.panes.get_mut(&p).is_some_and(|t| t.mouse(MouseKind::Release(button), cell, mods))
+    }
+
+    /// Wheel/trackpad: scrolls the pane under the pointer (macOS convention).
+    fn wheel(&mut self, lines: f32, mods: Mods) -> bool {
+        let Some(p) = self.pane_under(self.pointer).or(Some(self.focused_id())) else { return false };
+        let cell = self.cell_at(p, self.pointer);
+        self.panes.get_mut(&p).is_some_and(|t| t.scroll(lines, cell, mods))
+    }
+
+    /// The pointer cursor shape for the current position: `Some(dir)` over a gap.
+    pub fn resize_cursor(&self) -> Option<Dir> {
+        if let Some(Drag::Gap { index, .. }) = &self.drag {
+            return self.geometry.gaps.get(*index).map(|g| g.dir);
+        }
+        match self.geometry.hit(self.pointer.0, self.pointer.1)?.1 {
+            Hit::Gap(i) => self.geometry.gaps.get(i).map(|g| g.dir),
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------ IO and timers
+
+    /// Called on wake: collects what the IO thread and the watcher changed. Returns true
+    /// if a redraw is due (only for changes in the visible tab).
+    pub fn poll(&mut self) -> bool {
+        let mut redraw = false;
+        if self.config_changed_flag.swap(false, Ordering::AcqRel) {
+            self.config_reload_at = Some(Instant::now() + CONFIG_DEBOUNCE);
+        }
+        if let Some(rx) = &self.history_rx
+            && let Ok(entries) = rx.try_recv()
+        {
+            self.history.merge_file(entries);
+            self.history_rx = None;
+        }
+        let visible: Vec<PaneId> = self.tab().tree.leaves();
+        let mut exited = Vec::new();
+        let mut layout = false;
+        let mut hist = None;
+        for (id, p) in self.panes.iter_mut() {
+            let out = p.poll();
+            if out.redraw && visible.contains(id) {
+                redraw = true;
+            }
+            if out.exited {
+                exited.push(*id);
+            }
+            layout |= out.cwd_changed;
+            hist = hist.or(out.hist_file);
+        }
+        if let Some(path) = hist
+            && self.history_rx.is_none()
+            && self.history.len() < 2
+        {
+            let (tx, rx) = mpsc::channel();
+            let wake = self.wake.clone();
+            let spawned = std::thread::Builder::new().name("tb-history".into()).spawn(move || {
+                let entries = tb_shell::read_history(&path).unwrap_or_default();
+                let _ = tx.send(entries);
+                wake();
+            });
+            if spawned.is_ok() {
+                self.history_rx = Some(rx);
+            }
+        }
+        for id in exited {
+            log::info!("pane {id}: shell exited");
+            self.close_pane(id);
+            redraw = true;
+        }
+        if layout {
+            self.layout_changed();
+            redraw = true; // tab titles show cwds
+        }
+        redraw
+    }
+
+    fn reload_config(&mut self) {
+        let Some(path) = self.config_path.clone() else { return };
+        let text = std::fs::read_to_string(&path).ok();
+        if text.is_some() && text == self.last_written {
+            return; // our own write
+        }
+        self.last_written = text;
+        match Config::load(&path) {
+            Ok((c, warnings)) => {
+                for w in warnings {
+                    self.toast(format!("config.toml: {w}"), false);
+                }
+                let (keymap, kw) = Keymap::new(&c.keys);
+                for w in kw {
+                    self.toast(format!("config.toml: {w}"), false);
+                }
+                self.keymap = keymap;
+                self.set_theme(c.theme.clone(), false);
+                if c.limits != self.config.limits {
+                    let l = limits_of(&c);
+                    for p in self.panes.values() {
+                        p.set_limits(l);
+                    }
+                }
+                if c.general != self.config.general {
+                    self.config_changed = true;
+                }
+                self.config = c;
+                log::info!("config reloaded");
+            }
+            Err(e) => self.toast(format!("config.toml not reloaded (previous config stays): {e}"), true),
+        }
+    }
+
+    /// Write the session file now (on quit, and 2 s after a layout change).
+    pub fn save_session(&mut self) {
+        self.session_save_at = None;
+        let Some(path) = self.session_path.clone() else { return };
+        let home = self.home.clone();
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let leaves = t.tree.leaves();
+                session::SessionTab {
+                    focused: leaves.iter().position(|&p| p == t.focused).unwrap_or(0),
+                    root: t.tree.to_spec(&mut |id| LeafSpec {
+                        kind: "terminal".into(),
+                        cwd: self.panes.get(&id).and_then(|p| p.cwd.as_deref()).map(|c| session::contract(c, &home)),
+                        ..Default::default()
+                    }),
+                }
+            })
+            .collect();
+        let file = session::SessionFile { active: self.active, tabs };
+        if let Err(e) = session::save(&path, &file) {
+            log::warn!("cannot save the session: {e}");
+        }
     }
 
     /// The next time a timer needs the UI thread, if any. `None` = sleep until an event.
     pub fn next_deadline(&self) -> Option<Instant> {
+        let now = Instant::now();
         let blinking = self.focused && self.blink.last_input.elapsed() < BLINK_STOP_AFTER;
         let blink = (blinking || !self.blink.on).then_some(self.blink.next_toggle);
-        let notice = self.notice.as_ref().map(|(_, t)| *t + NOTICE_FOR);
-        [blink, notice, self.startup_deadline()].into_iter().flatten().min()
+        let anim = self.tab().magnify.filter(|m| m.animating(now) || m.closing).map(|_| now + ANIMATION_TICK);
+        let toast = self.toasts.iter().map(|t| t.until).min();
+        let panes = self.panes.values().filter_map(|p| p.next_deadline()).min();
+        [blink, anim, toast, panes, self.config_reload_at, self.theme_write_at, self.session_save_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Run due timers. Returns true if a redraw is due.
     pub fn on_timer(&mut self, now: Instant) -> bool {
         let mut redraw = false;
-        if self.notice.as_ref().is_some_and(|(_, t)| now >= *t + NOTICE_FOR) {
-            self.notice = None;
+        for p in self.panes.values_mut() {
+            redraw |= p.on_timer(now);
+        }
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.until > now);
+        redraw |= self.toasts.len() != before;
+        if self.config_reload_at.is_some_and(|t| now >= t) {
+            self.config_reload_at = None;
+            self.reload_config();
             redraw = true;
         }
-        if self.startup_deadline().is_some_and(|t| now >= t) {
-            log::warn!("no shell integration after {INTEGRATION_TIMEOUT:?}: plain terminal mode");
-            self.pane.term().session.set_classic();
-            self.pane.runtime = None;
-            self.pane.mode = InputMode::Classic;
-            // Whatever was typed meanwhile goes to the shell as typed.
-            let typed = std::mem::take(&mut self.pane.editor).text().to_string();
-            let queued: String = self.pane.queued.drain(..).map(|q| format!("{q}\r")).collect();
-            self.write_pty(format!("{queued}{typed}").as_bytes());
-            redraw = true;
+        if self.theme_write_at.is_some_and(|t| now >= t) {
+            self.theme_write_at = None;
+            self.write_theme();
         }
-        if now < self.blink.next_toggle {
-            return redraw;
+        if self.session_save_at.is_some_and(|t| now >= t) {
+            self.save_session();
         }
-        let still_blinking = self.focused && now.duration_since(self.blink.last_input) < BLINK_STOP_AFTER;
-        if still_blinking {
-            self.blink.on = !self.blink.on;
-            self.blink.next_toggle = now + BLINK_INTERVAL;
-            true
-        } else if !self.blink.on {
-            // Blink stopped: leave the cursor solid.
-            self.blink.on = true;
-            true
-        } else {
-            redraw
+        // Magnify animation: a frame per tick; a finished restore clears the state.
+        let t = &mut self.tabs[self.active];
+        if let Some(m) = t.magnify {
+            if m.animating(now) {
+                redraw = true;
+            } else if m.closing {
+                t.magnify = None;
+                redraw = true;
+            }
         }
+        if now >= self.blink.next_toggle {
+            let still_blinking = self.focused && now.duration_since(self.blink.last_input) < BLINK_STOP_AFTER;
+            if still_blinking {
+                self.blink.on = !self.blink.on;
+                self.blink.next_toggle = now + BLINK_INTERVAL;
+                redraw = true;
+            } else if !self.blink.on {
+                // Blink stopped: leave the cursor solid.
+                self.blink.on = true;
+                redraw = true;
+            }
+        }
+        redraw
+    }
+
+    /// Quit: write pending files.
+    pub fn shutdown(&mut self) {
+        if self.theme_write_at.take().is_some() {
+            self.write_theme();
+        }
+        self.save_session();
     }
 }
 
-/// Install the zsh integration and add its environment. `None` (with a warning) if the
-/// files can't be written: the pane then runs as a plain terminal.
-fn integration(env: &mut Vec<(String, String)>, pane: u64) -> Option<Runtime> {
-    let result = (|| -> io::Result<Runtime> {
-        let base = tb_shell::support_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
-        let dir = tb_shell::install(&base)?;
-        let rt = Runtime::create(pane)?;
-        let user_zdotdir = std::env::var("ZDOTDIR").ok().filter(|z| !z.is_empty());
-        env.extend(tb_shell::env(&dir, &rt, user_zdotdir.as_deref(), pane));
-        Ok(rt)
-    })();
-    match result {
-        Ok(rt) => Some(rt),
-        Err(e) => {
-            log::warn!("shell integration unavailable ({e}); plain terminal mode");
-            None
-        }
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        self.io.remove(self.pane.source);
-    }
+/// Inverse of the ease-out cubic in [`Magnify::progress`].
+fn inverse_ease(p: f32) -> f32 {
+    1.0 - (1.0 - p.clamp(0.0, 1.0)).cbrt()
 }
 
 #[cfg(test)]
@@ -816,15 +1116,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn git_branch_reads_head() {
-        let dir = std::env::temp_dir().join(format!("tb-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
-        std::fs::create_dir_all(dir.join("sub/deeper")).unwrap();
-        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/phase-1\n").unwrap();
-        assert_eq!(git_branch(&dir.join("sub/deeper")).as_deref(), Some("phase-1"));
-        std::fs::write(dir.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
-        assert_eq!(git_branch(&dir).as_deref(), Some("0123456"));
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn magnify_reverses_smoothly() {
+        for p in [0.0, 0.3, 0.8, 1.0] {
+            let t = inverse_ease(p);
+            assert!(((1.0 - (1.0 - t).powi(3)) - p).abs() < 1e-4);
+        }
+        let now = Instant::now();
+        let m = Magnify { pane: 1, started: now - MAGNIFY_DURATION, closing: false };
+        assert_eq!(m.progress(now), 1.0);
+        let m = Magnify { pane: 1, started: now - MAGNIFY_DURATION, closing: true };
+        assert_eq!(m.progress(now), 0.0);
+    }
+
+    #[test]
+    fn palettes_follow_the_theme() {
+        let night = tb_config::preset("glass night").unwrap();
+        let p = palette_for(&Tokens::derive(&night), &night);
+        assert_eq!(p.foreground(), Rgb::hex("#d7dae0").unwrap());
+        let paper = tb_config::preset("paper").unwrap();
+        let p = palette_for(&Tokens::derive(&paper), &paper);
+        assert_eq!(p.foreground(), Rgb::hex("#2b2a27").unwrap());
+        assert_eq!(p.get(15), Rgb::hex("#2b2a27").unwrap(), "bright white is dark on light themes");
     }
 }

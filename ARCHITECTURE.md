@@ -541,6 +541,24 @@ Notes:
 - The scrollback cap (§15.1) is already in Phase 1, in a minimal form with hard-coded limits: without it, Phase 1 would have regressed memory against Phase 0's bounded 10k-row scrollback. Configurable limits arrive with `config.toml` (Phase 2).
 - The visible-window numbers (presentation memory, blink CPU) need a re-run with the screen unlocked: `scripts/measure.sh`.
 
+### 15.5 Phase 2 measurements (2026-11-28)
+Release build, window visible (screen unlocked), same machine. Phase 1 was rebuilt and measured alongside under the same conditions.
+
+| scenario | Phase 1 (521eaeb) | Phase 2 |
+|---|---|---|
+| idle footprint, 1 pane | — | 130 MB (79 MB graphics), as Phase 0's 135 MB |
+| idle CPU, blinking / settled | — | 0.4% / 0.0% |
+| idle wakeups once settled (`top`) | 1.8/s, 5 threads | 1.5–1.9/s, 6 threads (+ `tb-watch`); our event loop itself: 0 |
+| `cat` of 100 MB, warm | 1.45 s, peak ~157 MB | 1.45 s, peak ~159 MB |
+| `seq 1..1,000,000` | — | 1.36 s, peak 151 MB |
+| 1 pane → 4 panes in 2 tabs | — | 130 → 131 MB (+~0.3 MB per pane; each zsh is its own process) |
+| magnify | — | ~20 frames at `max_fps` 60, then 0 (the script's 11 undercounts: it starts the animation before the first frame is shown) |
+
+Notes:
+- **Config watching was first built on the `notify` crate's FSEvents backend: 2 extra threads and ~3.3 idle wakeups/s.** It was replaced by a 100-line kqueue watcher in `tb-platform` (one thread blocked in `kevent`, no timeout): no measurable idle cost. §2's "FSEvents thread" is now this thread.
+- Blur costs nothing unless a drawer or magnify is on screen: then each damaged frame also redraws what is behind at ¼ resolution plus 1–6 small Kawase passes. The two ¼-resolution textures (~1.2 MB at this window size) are created on first use and kept.
+- Panes over the window background are **not** blurred: the background is a smooth gradient, so blurring it changes nothing visible. The theme's `blur` value drives the drawer's glass. Real blur of the desktop behind the window (macOS vibrancy) is not done.
+
 ## 16. Phasing
 ✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.
 - **Phase 0, skeleton and baseline:**
@@ -553,7 +571,7 @@ Notes:
   - the editor (macOS editing, undo, history, ghost suggestion, **local completion**);
   - the submit protocol;
   - `Running`/`FullScreen` raw input, the key encoder, paste, mouse in full screen.
-- **Phase 2, layout and look:**
+- **Phase 2, layout and look:** *(built on branch `phase-2`, 2026-11-28)*
   - tabs, split tree, resize, magnify, rail;
   - keymap + `config.toml` + hot reload;
   - theme derivation, glass, the theme editor drawer;
@@ -586,3 +604,11 @@ Each phase ends with: the measurement re-run, a short demo to the user, and FEAT
 - ✅ Phasing (§16); v1 = end of Phase 4.
 
 No open architecture questions. New questions that come up during the build get added here.
+
+### Phase 2 build notes (2026-11-28)
+- New crates as planned: `tb-layout` (split tree + TOML form) and `tb-config` (schema, presets, derivation, `toml_edit` writer). `tb-app` now holds tabs of `TerminalPane`s (Phase 1's app, per pane) in `terminal.rs`; `actions.rs` is the keymap; `geom.rs` is the `Geometry` that `tb-ui` computes (pane rects, PTY grids, hit regions) and the app uses for focus-by-direction and pointer routing.
+- 🟡 Theme derivation mixes colours in sRGB, exactly like the reference demo, rather than in OKLCH as §12 proposed: it matches what was agreed visually and is simpler. Easy to swap later.
+- 🟡 The config watcher is our own kqueue thread, not `notify` (§15.5).
+- ✅ Window opacity (FEATURES §15.13): render targets hold premultiplied alpha. The background writes `(colour × opacity, opacity)` over a transparent clear, so every straight-alpha draw keeps the target premultiplied. Plain panels now draw their tint over what is behind instead of recomputing the background (same pixels when opaque, cheaper). Backdrop panels replace what is under them in two draws (erase, then add the premultiplied blurred backdrop). Only when opacity < 1 are the window (`set_transparent`) and the Metal layer (`PostMultiplied`) made non-opaque, so an opaque window keeps the compositor's opaque fast path. Cost when used: the window server blends the window over what is behind it on every composite; no extra work in tblocked.
+- The scene gained per-layer glass panels and a blur point (`Scene::blur`); `tb-render` draws the background and the layers behind it into ¼-resolution textures and blurs them (§9.3 passes 4–5).
+- `--action <name>` drives actions headlessly (e.g. `--action split_right --action magnify`); any measurement flag implies `--no-session`, so measurements never touch the saved session.

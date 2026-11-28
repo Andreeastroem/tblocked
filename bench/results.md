@@ -31,3 +31,25 @@ Notes:
 - `cat` is +25%: Phase 1 keeps every byte of output as frozen text (bounded by the 16 MB per-pane cap), where Phase 0 recycled a 10k-row ring. Peak memory is lower.
 - Three regressions were found and fixed while measuring: per-frame row counting over every line (first build: 9.9 s for the `cat`), per-cell freezing overhead, and `ESC[2J` at block boundaries making alacritty allocate a ~3 MB history cache (idle was 21 MB before that fix).
 - Still to do with the screen unlocked: the visible-window idle numbers (presentation memory, blink CPU).
+
+### 2026-11-28 · 521eaeb+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| idle, 1 pane, blinking (5–25 s) | 130 MB (graphics 79 MB) | 0.4% | 2.8/s | 8 |
+| idle, 1 pane, settled (35–65 s) | | 0.0% | 3.8/s | |
+| cat 100 MB file (wall incl. startup) | peak 150 MB | 1.66s total | | |
+| seq 1..1,000,000 (blocks, 16 MB cap) | peak 151 MB | 1.37s total | | |
+| 1 pane → 4 panes (2 tabs), idle | 130 MB → 131 MB | | | 8 |
+| magnify animation (frames, max_fps 60) | | 12 frames | | |
+
+### 2026-11-28 · 521eaeb+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| idle, 1 pane, blinking (5–25 s) | 130 MB (graphics 79 MB) | 0.4% | 1.6/s | 8 |
+| idle, 1 pane, settled (35–65 s) | | 0.0% | 1.5/s | |
+| cat 100 MB file (wall incl. startup) | peak 159 MB | 1.45s total | | |
+| seq 1..1,000,000 (blocks, 16 MB cap) | peak 151 MB | 1.36s total | | |
+| 1 pane → 4 panes (2 tabs), idle | 130 MB → 131 MB | | | 8 |
+| magnify animation (frames, max_fps 60) | | 11 frames | | |

@@ -42,7 +42,10 @@ pub enum Action {
     DeleteWordForward,
     DeleteToLineStart,
     DeleteToLineEnd,
-    Move { motion: Motion, select: bool },
+    Move {
+        motion: Motion,
+        select: bool,
+    },
     SelectAll,
     Undo,
     Redo,
@@ -345,15 +348,12 @@ impl Editor {
             Motion::End => self.buf.len(),
             Motion::Up | Motion::Down => {
                 let up = motion == Motion::Up;
-                let edge = if up { self.line_start(self.caret) == 0 } else { self.line_end(self.caret) == self.buf.len() };
+                let edge =
+                    if up { self.line_start(self.caret) == 0 } else { self.line_end(self.caret) == self.buf.len() };
                 if edge && !select {
                     return self.browse(up, ctx.history);
                 }
-                if edge {
-                    if up { 0 } else { self.buf.len() }
-                } else {
-                    self.vertical(up)
-                }
+                if edge { if up { 0 } else { self.buf.len() } } else { self.vertical(up) }
             }
         };
         if select {
@@ -570,7 +570,11 @@ mod tests {
 
     impl T {
         fn new(hist: &[&str]) -> T {
-            T { e: Editor::default(), h: History::new(hist.iter().map(|s| s.to_string()).collect()), c: Commands::default() }
+            T {
+                e: Editor::default(),
+                h: History::new(hist.iter().map(|s| s.to_string()).collect()),
+                c: Commands::default(),
+            }
         }
         fn act(&mut self, a: Action) -> Outcome {
             let mut ctx = Ctx { history: &self.h, cwd: Path::new("/"), commands: &mut self.c };

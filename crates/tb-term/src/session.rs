@@ -96,6 +96,11 @@ impl Session {
         }
     }
 
+    /// New scrollback limits (config hot reload); applied as output arrives.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
     pub fn live_block(&self) -> Option<&Block> {
         self.blocks.back().filter(|b| b.live)
     }
@@ -288,7 +293,11 @@ mod tests {
     use crate::Palette;
 
     fn session() -> Session {
-        Session::new(GridSize { cols: 20, rows: 5, cell_w: 8, cell_h: 16 }, Arc::new(Palette::default()), Limits::default())
+        Session::new(
+            GridSize { cols: 20, rows: 5, cell_w: 8, cell_h: 16 },
+            Arc::new(Palette::default()),
+            Limits::default(),
+        )
     }
 
     const A: &[u8] = b"\x1b]133;A\x07";

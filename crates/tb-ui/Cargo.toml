@@ -8,4 +8,9 @@ publish = false
 tb-app.workspace = true
 tb-scene.workspace = true
 tb-term.workspace = true
+tb-layout.workspace = true
+tb-config.workspace = true
 unicode-width.workspace = true
+
+[dev-dependencies]
+tb-io.workspace = true

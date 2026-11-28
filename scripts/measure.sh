@@ -3,7 +3,7 @@
 # markdown table, and appends it to bench/results.md with the git hash.
 #
 #   scripts/measure.sh            all scenarios (~3 min)
-#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback
+#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify
 #
 # Notes:
 # - A tblocked window opens during each scenario. Leave it alone while it runs: typing
@@ -64,11 +64,39 @@ scrollback() {
   ROWS+=("| seq 1..1,000,000 (blocks, 16 MB cap) | peak $peak | ${secs}s total | | |")
 }
 
+# Footprint with 1 pane vs 4 panes (3 splits + a second tab): our cost per extra pane
+# (each zsh is its own process and not counted here).
+panes() {
+  "$BIN" --exit-after 9 >/dev/null 2>&1 &
+  local p1=$!
+  sleep 7
+  local fp1; fp1=$(footprint_mb "$p1")
+  wait "$p1" || true
+  "$BIN" --action split_right --action split_down --action new_tab --exit-after 9 --stats >"$TMP/panes.json" 2>/dev/null &
+  local p4=$!
+  sleep 7
+  local fp4 th; fp4=$(footprint_mb "$p4"); th=$(threads "$p4")
+  wait "$p4" || true
+  ROWS+=("| 1 pane → 4 panes (2 tabs), idle | $fp1 → $fp4 | | | $th |")
+}
+
+# Frames drawn by one magnify animation: the same run with and without it.
+magnify() {
+  "$BIN" --action split_right --exit-after 3 --stats >"$TMP/m0.json" 2>/dev/null
+  "$BIN" --action split_right --action magnify --exit-after 3 --stats >"$TMP/m1.json" 2>/dev/null
+  local f0 f1
+  f0=$(sed -n 's/.*"frames":\([0-9]*\).*/\1/p' "$TMP/m0.json")
+  f1=$(sed -n 's/.*"frames":\([0-9]*\).*/\1/p' "$TMP/m1.json")
+  ROWS+=("| magnify animation (frames, max_fps 60) | | $((f1 - f0)) frames | | |")
+}
+
 case "${1:-all}" in
   idle) idle ;;
   throughput) throughput ;;
   scrollback) scrollback ;;
-  all) idle; throughput; scrollback ;;
+  panes) panes ;;
+  magnify) magnify ;;
+  all) idle; throughput; scrollback; panes; magnify ;;
   *) echo "unknown scenario: $1" >&2; exit 2 ;;
 esac
 

@@ -4,7 +4,7 @@
 
 use tb_term::Modes;
 
-use crate::input::{Key, MouseButton, MouseKind, Mods};
+use crate::input::{Key, Mods, MouseButton, MouseKind};
 
 /// xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl.
 fn mod_param(m: &Mods) -> u8 {
@@ -173,7 +173,10 @@ mod tests {
         assert_eq!(encode_mouse(MouseKind::Release(MouseButton::Right), (0, 0), &none, &x10).unwrap()[3], 35);
         assert!(encode_mouse(MouseKind::Move(None), (0, 0), &none, &sgr).is_none());
         let drag = Modes { mouse_drag: true, ..sgr };
-        assert_eq!(encode_mouse(MouseKind::Move(Some(MouseButton::Left)), (1, 1), &none, &drag).unwrap(), b"\x1b[<32;2;2M");
+        assert_eq!(
+            encode_mouse(MouseKind::Move(Some(MouseButton::Left)), (1, 1), &none, &drag).unwrap(),
+            b"\x1b[<32;2;2M"
+        );
         assert_eq!(encode_wheel(true, (0, 0), &none, &sgr).unwrap(), b"\x1b[<64;1;1M");
     }
 }

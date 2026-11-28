@@ -222,7 +222,7 @@ Principles:
 | status-bar segments | ⚠ like widgets | deferred |
 
 ## 12. Keybindings (consolidated)
-The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ instead. **The real bindings are the ones listed here.** Keybindings are expected to be configurable in `config.toml` (❓ confirm).
+The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ instead. **The real bindings are the ones listed here.** Keybindings are configurable in `config.toml` under `[keys]` (✅ §15.2).
 
 | area | key | action |
 |---|---|---|
@@ -256,8 +256,8 @@ Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
 3. ✅ **Tab completion: hybrid.** Paths, commands and history are completed in-process, instantly. Argument completion (git, kubectl, ssh hosts…) asks the pane's own idle zsh through a hidden widget from our shell integration; no extra process. The zsh part may land after Phase 1. (Decided 2026-11-27; mechanism in ARCHITECTURE.md.)
 4. ✅ **Session restore: layout + cwds.** Tabs, split tree, sizes, pane types, titles and each terminal's cwd come back with fresh shells (same serializer as layout templates). Scrollback is not restored. (Decided 2026-11-27.)
 5. ✅ **Default limits, all in `config.toml` and hot-reloaded:** scrollback cap 16 MB of output per pane and 64 MB in total; fold threshold 300 lines (show first 12 / last 8). (Decided 2026-11-28; values tunable without rebuilding.)
-6. **Rail:** always visible, or toggleable/hidden by default?
-7. **Configurable keybindings** in `config.toml`? (Assumed yes.)
+6. ✅ **Rail:** always visible by default, hideable with `rail = false` (§15.1). (Decided 2026-11-28.)
+7. ✅ **Configurable keybindings:** yes, under `[keys]` (§15.2). (Decided 2026-11-28.)
 
 ## 14. Interaction model (how features combine)
 These rules decide how features combine. They drive the focus and input-routing design. (The demos implement them only partly; follow this section.)
@@ -302,4 +302,20 @@ These rules decide how features combine. They drive the focus and input-routing 
   3. the line-filter strip, inside its own block just below that block's header
 
   Nothing else claims the top of a pane. The plugin manager's tab row is part of its own body. A full-screen app covers the whole pane body, and the header stays.
+
+## 15. Choices made while building Phase 2
+Built on branch `phase-2` (2026-11-28). These were Claude's calls where the spec or demo left room; the user accepted all of them on 2026-11-28.
+1. ✅ **Rail (§13 Q6):** always visible by default, hideable with `rail = false` in `[general]`. It shows only what works today: a terminal button on top, the theme toggle at the bottom. Widgets, plugins and the layouts drawer join in Phase 4.
+2. ✅ **Configurable keys (§13 Q7):** `[keys]` maps a key to an action name, e.g. `"cmd+shift+t" = "new_tab"`; `"none"` unbinds. Names: `new_tab close_pane prev_tab next_tab tab_1…tab_9 split_right split_down new_pane focus_left/right/up/down focus_pane_1…9 magnify theme_drawer clear_blocks quit`. Bad entries show a warning toast and are skipped.
+3. ✅ **⌘9** goes to the last tab (as in browsers and Wave); ⌘1–8 go to that tab.
+4. ✅ Closing the **last pane of the last tab quits** (⌘W, its ✕, or `exit` in the shell).
+5. ✅ **Clicking an unfocused pane only focuses it**; the click isn't passed to a program running there. The wheel scrolls the pane under the pointer, focused or not.
+6. ✅ **While magnified:** ⌃⇧ arrows / ⌃⇧N do nothing; splitting restores the pane first. ⌘⇧↩ / ⌘M / Esc / a click on the dimmed area restore it. Pressing magnify again mid-animation reverses it smoothly.
+7. ✅ **Theme drawer colours:** click a swatch, then type a hex value (applies live once it has 6 digits; ↩ / Esc / Tab or a click elsewhere ends it). No colour-picker popup. Picking a preset keeps your ghost opacity.
+8. ✅ **Saving the theme:** 0.4 s after the last change, only the `[theme]` section of `config.toml` is rewritten; your comments, order and other sections are kept. ✅ **Presets are never overridden:** editing a preset makes a new theme named `untitled`; a name you gave the theme yourself is kept.
+9. ✅ **Config errors:** a toast at the top of the workspace (location + reason) and the previous config stays in effect; with a broken file at launch, defaults are used. Unknown keys get a warning toast. Toasts disappear after 6 s.
+10. ✅ **Glass:** panes are tinted over the window background but not blurred (blurring a smooth gradient changes nothing visible). Real blur is used where something detailed sits behind glass: the theme drawer and the magnify backdrop. The theme's `blur` value sets the drawer's blur.
+11. ✅ **Tab titles (v1):** the focused pane's title (set by the program) or its directory name; ~ for home. Pane headers show the number, `›_`, the title (default `zsh`) and the cwd. ⏸ Later: naming tabs yourself.
+12. ✅ **Session file:** `~/Library/Application Support/tblocked/session.toml`, written on quit and 2 s after a layout or cwd change. `--no-session` skips it.
+13. ✅ **Window opacity** (asked for after Phase 2; confirmed 2026-11-28): `opacity` in `[theme.background]` (0–1, default 1), the "window" slider in the theme drawer. Below 1 the desktop and other apps show through the pane area only: the background between panes, and the panes in proportion to their tint (a pane at 55% tint over a 50% window ends up about 78% opaque). The title bar and rail stay opaque. Text stays fully opaque. Presets don't change it. What's behind the window is not blurred (that would need the macOS window-server blur); the drawer and magnify backdrop still blur what's inside the window.
 

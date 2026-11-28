@@ -1,9 +1,13 @@
 //! tblocked binary: the only place that knows about winit (ARCHITECTURE §3.1).
-//! Translates winit events into `tb_app::InputEvent`, asks `tb-ui` for a Scene and hands
-//! it to `tb-render`. Render on damage only: the event loop sleeps (`ControlFlow::Wait`)
-//! until input, PTY output or a timer needs it.
+//! Translates winit events into `tb_app` input, asks `tb-ui` for a Geometry and a Scene
+//! and hands the Scene to `tb-render`. Render on damage only: the event loop sleeps
+//! (`ControlFlow::Wait`) until input, PTY output or a timer needs it.
 //!
-//! Measurement flags (ARCHITECTURE §15.2):
+//! Flags:
+//!   --config <path>     use this config.toml instead of ~/.config/tblocked/config.toml
+//!   --no-session        don't restore or save the session (tabs, splits, cwds)
+//!
+//! Measurement flags (ARCHITECTURE §15.2); any of them implies --no-session:
 //!   --run <cmd>         run `cmd` once the shell is ready (through the submit protocol);
 //!                       repeat for several commands, one block each
 //!   --type <text>       once the shell is idle, type `text` into the editor (\t = Tab,
@@ -11,6 +15,9 @@
 //!   --exit-after <secs> quit by itself after that long
 //!   --stats             print counters as one JSON line on stdout at exit
 //!   --snapshot <png>    at exit, render the last frame offscreen into a PNG
+//!   --action <name>     dispatch an action at startup (names as in `[keys]`, e.g.
+//!                       split_right, magnify, theme_drawer); repeat, run in order before
+//!                       the --run commands, which go to the pane focused afterwards
 
 mod png;
 
@@ -18,21 +25,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tb_app::{App, AppOptions, InputEvent, Key, Mods, MouseButton, MouseKind};
+use tb_app::{App, AppOptions, InputEvent, Key, Mods, MouseButton};
+use tb_layout::Dir;
 use tb_render::Renderer;
-use tb_ui::{Layout, Theme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event::MouseButton as WButton;
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, ModifiersKeyState, ModifiersState, NamedKey};
-use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS};
-use winit::window::{Window, WindowId};
-
-const FONT_PT: f32 = 13.0;
-/// Frame cap while output streams (ARCHITECTURE §9.4, `max_fps` = 60 until config lands).
-const FRAME_MIN: Duration = Duration::from_micros(16_667);
+use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS, WindowExtMacOS};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::window::{CursorIcon, Window, WindowId};
 
 #[derive(Default)]
 struct Args {
@@ -41,6 +45,9 @@ struct Args {
     exit_after: Option<Duration>,
     stats: bool,
     snapshot: Option<std::path::PathBuf>,
+    config: Option<std::path::PathBuf>,
+    no_session: bool,
+    actions: Vec<tb_app::Action>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -56,15 +63,27 @@ fn parse_args() -> Result<Args, String> {
             }
             "--stats" => args.stats = true,
             "--snapshot" => args.snapshot = Some(it.next().ok_or("--snapshot needs a path")?.into()),
+            "--config" => args.config = Some(it.next().ok_or("--config needs a path")?.into()),
+            "--no-session" => args.no_session = true,
+            "--action" => {
+                let name = it.next().ok_or("--action needs a name")?;
+                args.actions.push(tb_app::Action::parse(&name).ok_or(format!("unknown action: {name}"))?);
+            }
             "-h" | "--help" => {
                 println!(
-                    "usage: tblocked [--run <cmd>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
+                    "usage: tblocked [--config <path>] [--no-session] [--action <name>]… [--run <cmd>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
                 );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let measuring = !args.run.is_empty()
+        || args.typed.is_some()
+        || args.exit_after.is_some()
+        || args.snapshot.is_some()
+        || !args.actions.is_empty();
+    args.no_session |= measuring;
     Ok(args)
 }
 
@@ -76,30 +95,64 @@ struct Running {
     window: Arc<Window>,
     renderer: Renderer,
     app: App,
-    layout: Layout,
-    theme: Theme,
-    /// Where the live terminal screen was drawn last frame (for mouse reporting).
-    screen_origin: Option<(f32, f32)>,
-    pointer: (f32, f32),
-    held: Option<MouseButton>,
+    cursor: CursorIcon,
+    /// The window lets the desktop show through (theme window opacity below 1).
+    transparent: bool,
 }
 
 impl Running {
-    /// The terminal cell under the pointer, if it is over the live screen.
-    fn cell_at_pointer(&self) -> Option<(u16, u16)> {
-        let (ox, oy) = self.screen_origin?;
-        let m = self.renderer.cell_metrics();
-        let (x, y) = self.pointer;
-        let (col, row) = ((x - ox) / m.width, (y - oy) / m.height);
-        let g = self.layout.grid;
-        (col >= 0.0 && row >= 0.0 && (col as u16) < g.cols && (row as u16) < g.rows).then_some((col as u16, row as u16))
+    fn win(&self) -> tb_ui::Window {
+        let size = self.window.inner_size();
+        tb_ui::Window {
+            width: size.width as f32,
+            height: size.height as f32,
+            scale: self.window.scale_factor() as f32,
+            cell: self.renderer.cell_metrics(),
+            small: self.renderer.small_metrics(),
+        }
     }
 
+    /// Lay out (resizing PTYs whose pane changed size), then build the scene.
     fn frame(&mut self) -> tb_scene::Scene {
-        let frame = tb_ui::build(&self.app, &self.layout, &self.theme);
-        self.app.pane.max_scroll = frame.max_scroll;
-        self.screen_origin = frame.screen_origin;
+        let g = tb_ui::layout(&self.app, &self.win(), Instant::now());
+        self.app.set_geometry(g);
+        let frame = tb_ui::build(&self.app, &self.app.geometry);
+        for (id, max_scroll, origin) in frame.panes {
+            self.app.after_frame(id, max_scroll, origin);
+        }
+        let transparent = frame.scene.background.opacity < 1.0;
+        if transparent != self.transparent {
+            self.transparent = transparent;
+            self.window.set_transparent(transparent);
+        }
         frame.scene
+    }
+
+    /// Only the geometry (for hit-testing right after a state change, before a redraw).
+    fn relayout(&mut self) {
+        let g = tb_ui::layout(&self.app, &self.win(), Instant::now());
+        self.app.set_geometry(g);
+    }
+
+    fn update_cursor(&mut self) {
+        let icon = match self.app.resize_cursor() {
+            Some(Dir::Row) => CursorIcon::ColResize,
+            Some(Dir::Col) => CursorIcon::RowResize,
+            None => CursorIcon::Default,
+        };
+        if icon != self.cursor {
+            self.cursor = icon;
+            self.window.set_cursor(icon);
+        }
+    }
+}
+
+fn option_as_alt(s: &str) -> OptionAsAlt {
+    match s {
+        "right" => OptionAsAlt::OnlyRight,
+        "both" => OptionAsAlt::Both,
+        "none" => OptionAsAlt::None,
+        _ => OptionAsAlt::OnlyLeft,
     }
 }
 
@@ -118,11 +171,16 @@ struct Main {
     wakes: Arc<AtomicU64>,
     redraw_requests: u64,
     event_loop_wakeups: u64,
+    /// Wakeups by cause: a timer deadline, window events, IO wakes.
+    timer_wakeups: u64,
+    window_events: u64,
     /// The window is fully hidden: build no frames (macOS presents nothing anyway).
     occluded: bool,
     last_frame: Option<Instant>,
     /// A redraw held back by the frame cap.
     redraw_at: Option<Instant>,
+    /// Frame cap while output streams (ARCHITECTURE §9.4, `max_fps`).
+    frame_min: Duration,
 }
 
 impl Main {
@@ -133,47 +191,43 @@ impl Main {
             return;
         }
         match self.last_frame {
-            Some(t) if t.elapsed() < FRAME_MIN => {
-                self.redraw_at.get_or_insert(t + FRAME_MIN);
+            Some(t) if t.elapsed() < self.frame_min => {
+                self.redraw_at.get_or_insert(t + self.frame_min);
             }
             _ => r.window.request_redraw(),
         }
-    }
-
-    fn relayout(&mut self) {
-        let Some(r) = &mut self.running else { return };
-        let size = r.window.inner_size();
-        let scale = r.window.scale_factor() as f32;
-        r.layout = tb_ui::layout(size.width as f32, size.height as f32, scale, r.renderer.cell_metrics());
-        r.app.resize(r.layout.grid);
     }
 
     fn print_stats(&self) {
         if !self.args.stats {
             return;
         }
-        let (frames, bytes, io_wakes, blocks, frozen) = match &self.running {
+        let (frames, bytes, io_wakes, blocks, frozen, panes) = match &self.running {
             Some(r) => {
-                let t = r.app.pane.term();
+                let t = r.app.focused_pane().term();
                 (
                     r.renderer.frames,
                     r.app.counters.bytes_read.load(Ordering::Relaxed),
                     r.app.counters.io_wakes.load(Ordering::Relaxed),
                     t.session.blocks.len(),
                     t.session.frozen_heap_bytes(),
+                    r.app.panes.len(),
                 )
             }
-            None => (0, 0, 0, 0, 0),
+            None => (0, 0, 0, 0, 0, 0),
         };
         println!(
-            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"pty_bytes\":{},\"blocks\":{},\"frozen_bytes\":{}}}",
+            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"timer_wakeups\":{},\"window_events\":{},\"pty_bytes\":{},\"panes\":{},\"blocks\":{},\"frozen_bytes\":{}}}",
             self.started.elapsed().as_secs_f64(),
             frames,
             self.redraw_requests,
             self.wakes.load(Ordering::Relaxed),
             io_wakes,
             self.event_loop_wakeups,
+            self.timer_wakeups,
+            self.window_events,
             bytes,
+            panes,
             blocks,
             frozen
         );
@@ -182,6 +236,9 @@ impl Main {
     fn exit(&mut self, el: &ActiveEventLoop) {
         if std::mem::replace(&mut self.exiting, true) {
             return;
+        }
+        if let Some(r) = &mut self.running {
+            r.app.shutdown();
         }
         self.print_stats();
         self.write_snapshot();
@@ -203,18 +260,54 @@ impl Main {
     }
 
     fn mods(&self) -> Mods {
+        // Which ⌥ is Meta follows `option_as_meta` (FEATURES §5); the other composes.
+        let meta = self.running.as_ref().map_or("left", |r| r.app.config.general.option_as_meta.as_str());
+        let (l_meta, r_meta) = match meta {
+            "right" => (false, true),
+            "both" => (true, true),
+            "none" => (false, false),
+            _ => (true, false),
+        };
         Mods {
             shift: self.mods.shift_key(),
             ctrl: self.mods.control_key(),
-            alt_left: self.lalt,
-            alt_right: self.ralt,
+            alt_left: (self.lalt && l_meta) || (self.ralt && r_meta),
+            alt_right: (self.lalt && !l_meta) || (self.ralt && !r_meta),
             cmd: self.mods.super_key(),
+        }
+    }
+
+    /// After anything that may have changed app state: quit, config, redraw.
+    fn after(&mut self, el: &ActiveEventLoop, redraw: bool) {
+        let Some(r) = &mut self.running else { return };
+        if r.app.quit {
+            self.exit(el);
+            return;
+        }
+        if std::mem::take(&mut r.app.config_changed) {
+            let g = r.app.config.general.clone();
+            r.window.set_option_as_alt(option_as_alt(&g.option_as_meta));
+            self.frame_min = Duration::from_secs_f64(1.0 / g.max_fps as f64);
+            let scale = r.window.scale_factor() as f32;
+            if let Err(e) = r.renderer.set_font_size(g.font_size, scale) {
+                log::error!("{e}");
+            }
+            self.request_redraw();
+            return;
+        }
+        if redraw {
+            // Keep hit regions current for the next pointer event.
+            r.relayout();
+            r.update_cursor();
+            self.request_redraw();
         }
     }
 }
 
-fn map_key(ev: &KeyEvent) -> Key {
-    match &ev.logical_key {
+fn map_key(ev: &KeyEvent, mods: &Mods) -> Key {
+    // With ⌘ or ⌃ held, match bindings on the unmodified key (⌘⇧[ is "[", ⌃⇧1 is "1").
+    let logical = if mods.cmd || mods.ctrl { ev.key_without_modifiers() } else { ev.logical_key.clone() };
+    match &logical {
         WKey::Named(n) => match n {
             NamedKey::Enter => Key::Enter,
             NamedKey::Tab => Key::Tab,
@@ -254,6 +347,7 @@ impl ApplicationHandler<Wake> for Main {
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
         self.event_loop_wakeups += 1;
         if let StartCause::ResumeTimeReached { .. } = cause {
+            self.timer_wakeups += 1;
             let now = Instant::now();
             if self.redraw_at.is_some_and(|t| now >= t) {
                 self.redraw_at = None;
@@ -266,9 +360,7 @@ impl ApplicationHandler<Wake> for Main {
                 return;
             }
             let due = self.running.as_mut().is_some_and(|r| r.app.on_timer(now));
-            if due {
-                self.request_redraw();
-            }
+            self.after(el, due);
         }
     }
 
@@ -276,14 +368,22 @@ impl ApplicationHandler<Wake> for Main {
         if self.running.is_some() {
             return;
         }
+        // The config decides the font and ⌥ before the window exists.
+        let config_path = self.args.config.clone().or_else(tb_config::default_path);
+        let general = config_path
+            .as_deref()
+            .and_then(|p| tb_config::Config::load(p).ok())
+            .map(|(c, _)| c.general)
+            .unwrap_or_default();
+        self.frame_min = Duration::from_secs_f64(1.0 / general.max_fps as f64);
         let attrs = Window::default_attributes()
             .with_title("tblocked")
             .with_inner_size(LogicalSize::new(980.0, 620.0))
-            .with_min_inner_size(LogicalSize::new(320.0, 200.0))
+            .with_min_inner_size(LogicalSize::new(420.0, 260.0))
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
-            .with_option_as_alt(OptionAsAlt::OnlyLeft);
+            .with_option_as_alt(option_as_alt(&general.option_as_meta));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -294,7 +394,7 @@ impl ApplicationHandler<Wake> for Main {
         };
         let size = window.inner_size();
         let scale = window.scale_factor() as f32;
-        let renderer = match Renderer::new(window.clone(), size.width, size.height, scale, FONT_PT) {
+        let renderer = match Renderer::new(window.clone(), size.width, size.height, scale, general.font_size) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("tblocked: cannot start the renderer: {e}");
@@ -302,7 +402,6 @@ impl ApplicationHandler<Wake> for Main {
                 return;
             }
         };
-        let layout = tb_ui::layout(size.width as f32, size.height as f32, scale, renderer.cell_metrics());
         let proxy = self.proxy.clone();
         let pending = self.wake_pending.clone();
         let wakes = self.wakes.clone();
@@ -312,7 +411,20 @@ impl ApplicationHandler<Wake> for Main {
                 let _ = proxy.send_event(Wake);
             }
         });
-        let mut app = match App::new(AppOptions { grid: layout.grid }, self.io.clone(), waker) {
+        // A first guess at a pane's grid; the first layout corrects it.
+        let cell = renderer.cell_metrics();
+        let grid = tb_term::GridSize {
+            cols: ((size.width as f32 * 0.9) / cell.width) as u16,
+            rows: ((size.height as f32 * 0.8) / cell.height) as u16,
+            cell_w: cell.width as u16,
+            cell_h: cell.height as u16,
+        };
+        let opts = AppOptions {
+            grid,
+            config_path,
+            session_path: if self.args.no_session { None } else { tb_app::session::default_path() },
+        };
+        let app = match App::new(opts, self.io.clone(), waker) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("tblocked: cannot start the shell: {e}");
@@ -320,21 +432,21 @@ impl ApplicationHandler<Wake> for Main {
                 return;
             }
         };
-        log::info!("shell pid {}", app.pane.shell_pid());
+        let mut r = Running { window, renderer, app, cursor: CursorIcon::Default, transparent: false };
+        for a in &self.args.actions {
+            // Each action sees the layout the previous one produced (⌘N picks a side).
+            r.relayout();
+            r.app.dispatch(*a);
+        }
+        let app = &mut r.app;
+        let mut history = std::mem::take(&mut app.history);
         for cmd in &self.args.run {
             // Queued: one per prompt, starting at the shell's first.
-            app.run_command(cmd);
+            app.focused_pane_mut().run_command(cmd, &mut history);
         }
-        self.running = Some(Running {
-            window,
-            renderer,
-            app,
-            layout,
-            theme: Theme::default(),
-            screen_origin: None,
-            pointer: (0.0, 0.0),
-            held: None,
-        });
+        app.history = history;
+        r.relayout();
+        self.running = Some(r);
         self.request_redraw();
     }
 
@@ -342,13 +454,8 @@ impl ApplicationHandler<Wake> for Main {
         // Clear first, so output arriving while we work triggers a new wake.
         self.wake_pending.store(false, Ordering::Release);
         let Some(r) = &mut self.running else { return };
-        let dirty = r.app.poll();
-        if let Some(code) = r.app.exit_code {
-            log::info!("shell exited with {code}");
-            self.exit(el);
-            return;
-        }
-        if r.app.idle_at_prompt()
+        let mut dirty = r.app.poll();
+        if r.app.focused_pane().idle_at_prompt()
             && let Some(text) = self.args.typed.take()
         {
             for c in text.chars() {
@@ -359,22 +466,21 @@ impl ApplicationHandler<Wake> for Main {
                 };
                 r.app.handle(InputEvent::Key { key, text: Some(c.to_string()), mods: Mods::default() });
             }
-            self.request_redraw();
+            dirty = true;
         }
-        if dirty {
-            self.request_redraw();
-        }
+        self.after(el, dirty);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.window_events += 1;
+        log::debug!("window event: {event:?}");
         match event {
             WindowEvent::CloseRequested => self.exit(el),
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.running {
                     r.renderer.resize(size.width, size.height);
                 }
-                self.relayout();
-                self.request_redraw();
+                self.after(el, true);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(r) = &mut self.running
@@ -382,8 +488,7 @@ impl ApplicationHandler<Wake> for Main {
                 {
                     log::error!("{e}");
                 }
-                self.relayout();
-                self.request_redraw();
+                self.after(el, true);
             }
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
@@ -411,25 +516,18 @@ impl ApplicationHandler<Wake> for Main {
             }
             WindowEvent::Focused(f) => {
                 let redraw = self.running.as_mut().is_some_and(|r| r.app.handle(InputEvent::Focus(f)));
-                if redraw {
-                    self.request_redraw();
-                }
+                self.after(el, redraw);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     return;
                 }
                 let mods = self.mods();
-                let key = map_key(&event);
-                if mods.cmd && matches!(&key, Key::Char(c) if c.eq_ignore_ascii_case("q")) {
-                    self.exit(el);
-                    return;
-                }
+                let key = map_key(&event, &mods);
                 let Some(r) = &mut self.running else { return };
                 let input = InputEvent::Key { key, text: event.text.as_ref().map(|t| t.to_string()), mods };
-                if r.app.handle(input) {
-                    self.request_redraw();
-                }
+                let redraw = r.app.handle(input);
+                self.after(el, redraw);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let mods = self.mods();
@@ -438,23 +536,23 @@ impl ApplicationHandler<Wake> for Main {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / r.renderer.cell_metrics().height,
                 };
-                let cell = r.cell_at_pointer();
-                if r.app.handle(InputEvent::Scroll { lines, cell, mods }) {
-                    self.request_redraw();
-                }
+                let redraw = r.app.handle(InputEvent::Scroll { lines, cell: None, mods });
+                self.after(el, redraw);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let mods = self.mods();
                 let Some(r) = &mut self.running else { return };
-                let before = r.cell_at_pointer();
-                r.pointer = (position.x as f32, position.y as f32);
-                let cell = r.cell_at_pointer();
-                // Only report when the pointer moves to another cell.
-                if cell != before && cell.is_some() {
-                    let kind = MouseKind::Move(r.held);
-                    if r.app.handle(InputEvent::Mouse { kind, cell, mods }) {
-                        self.request_redraw();
-                    }
+                let before = r.app.geometry.hit(r.app.pointer.0, r.app.pointer.1);
+                let pos = (position.x as f32, position.y as f32);
+                let mut redraw = r.app.pointer_moved(pos, mods);
+                if redraw {
+                    r.relayout();
+                }
+                // Hover feedback: redraw when the pointer moves onto another element.
+                redraw |= r.app.geometry.hit(pos.0, pos.1) != before;
+                r.update_cursor();
+                if redraw {
+                    self.request_redraw();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -466,20 +564,11 @@ impl ApplicationHandler<Wake> for Main {
                     WButton::Right => MouseButton::Right,
                     _ => return,
                 };
-                let kind = match state {
-                    ElementState::Pressed => {
-                        r.held = Some(button);
-                        MouseKind::Press(button)
-                    }
-                    ElementState::Released => {
-                        r.held = None;
-                        MouseKind::Release(button)
-                    }
+                let redraw = match state {
+                    ElementState::Pressed => r.app.pointer_down(button, mods),
+                    ElementState::Released => r.app.pointer_up(button, mods),
                 };
-                let cell = r.cell_at_pointer();
-                if r.app.handle(InputEvent::Mouse { kind, cell, mods }) {
-                    self.request_redraw();
-                }
+                self.after(el, redraw);
             }
             _ => {}
         }
@@ -555,9 +644,12 @@ fn main() {
         wakes: Arc::new(AtomicU64::new(0)),
         redraw_requests: 0,
         event_loop_wakeups: 0,
+        timer_wakeups: 0,
+        window_events: 0,
         occluded: false,
         last_frame: None,
         redraw_at: None,
+        frame_min: Duration::from_micros(16_667),
     };
     if let Err(e) = event_loop.run_app(&mut main) {
         eprintln!("tblocked: {e}");

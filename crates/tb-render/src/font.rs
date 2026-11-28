@@ -68,14 +68,21 @@ pub struct Fonts {
     faces: Vec<FaceFile>,
     ctx: ScaleContext,
     px: f32,
+    px_small: f32,
     pub metrics: CellMetrics,
     /// Distance from the cell top to the baseline.
     pub baseline: f32,
+    /// The chrome size ([`FontStyle::small`]).
+    pub small_metrics: CellMetrics,
+    pub small_baseline: f32,
     cache: HashMap<(char, FontStyle), Option<GlyphEntry>>,
     pub atlas: Atlas,
     /// Fallback faces, opened on first miss (`None` = not tried yet).
     fallback: Vec<Option<Option<FaceFile>>>,
 }
+
+/// Chrome text relative to the terminal font (the demo: 12px UI text next to 13px mono).
+const SMALL_RATIO: f32 = 0.85;
 
 const FALLBACK: &[(&str, usize)] = &[
     ("/System/Library/Fonts/Apple Symbols.ttf", 0),
@@ -110,7 +117,8 @@ impl Fonts {
             return Err("no usable monospace font found (SF Mono or Menlo)".into());
         }
         let px = size_pt * scale;
-        let (metrics, baseline) = {
+        let px_small = (size_pt * SMALL_RATIO * scale).round();
+        let measure = |px: f32| {
             let font = faces[0].font().unwrap();
             let m = font.metrics(&[]).scale(px);
             let zero = font.charmap().map('0');
@@ -119,12 +127,17 @@ impl Fonts {
             let baseline = (m.ascent + m.leading / 2.0).round();
             (CellMetrics { width: advance.round().max(1.0), height }, baseline)
         };
+        let (metrics, baseline) = measure(px);
+        let (small_metrics, small_baseline) = measure(px_small);
         Ok(Fonts {
             faces,
             ctx: ScaleContext::new(),
             px,
+            px_small,
             metrics,
             baseline,
+            small_metrics,
+            small_baseline,
             cache: HashMap::new(),
             atlas: Atlas::new(1024),
             fallback: FALLBACK.iter().map(|_| None).collect(),
@@ -175,7 +188,13 @@ impl Fonts {
         None
     }
 
-    fn rasterize_with(&mut self, primary: usize, fallback: Option<usize>, ch: char, style: FontStyle) -> Option<GlyphEntry> {
+    fn rasterize_with(
+        &mut self,
+        primary: usize,
+        fallback: Option<usize>,
+        ch: char,
+        style: FontStyle,
+    ) -> Option<GlyphEntry> {
         {
             let face = match fallback {
                 Some(k) => self.fallback[k].as_ref()?.as_ref()?,
@@ -185,7 +204,8 @@ impl Fonts {
             let gid: GlyphId = font.charmap().map(ch);
             let weight = if style.bold { 700.0 } else { 400.0 };
             let vars: &[(&str, f32)] = if face.variable_weight { &[("wght", weight)] } else { &[] };
-            let mut scaler = self.ctx.builder(font).size(self.px).hint(true).variations(vars.iter().copied()).build();
+            let px = if style.small { self.px_small } else { self.px };
+            let mut scaler = self.ctx.builder(font).size(px).hint(true).variations(vars.iter().copied()).build();
             let image = Render::new(&[Source::Outline]).format(Format::Alpha).render(&mut scaler, gid)?;
             if image.content != Content::Mask || image.placement.width == 0 || image.placement.height == 0 {
                 return None;
@@ -271,7 +291,9 @@ mod tests {
         assert!(f.metrics.width >= 10.0 && f.metrics.height >= 20.0, "{:?}", f.metrics);
         assert!(f.glyph('A', FontStyle::default()).is_some());
         assert!(f.glyph(' ', FontStyle::default()).is_none());
-        assert!(f.glyph('A', FontStyle { bold: true, italic: false }).is_some());
+        assert!(f.glyph('A', FontStyle { bold: true, ..Default::default() }).is_some());
+        assert!(f.small_metrics.width < f.metrics.width);
+        assert!(f.glyph('A', FontStyle::SMALL).is_some());
         assert!(f.glyph('─', FontStyle::default()).is_some(), "box drawing");
         assert!(f.glyph('⎇', FontStyle::default()).is_some(), "symbol fallback");
         assert!(f.glyph('世', FontStyle::default()).is_some(), "CJK fallback");

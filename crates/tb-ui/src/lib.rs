@@ -1,626 +1,569 @@
-//! Layout and Scene building (ARCHITECTURE §3.1, §9): app state in, [`Scene`] out.
-//! No GPU and no window types, so it can be tested headless.
+//! Layout and Scene building (ARCHITECTURE §3.1, §9): app state in, [`Geometry`] and
+//! [`Scene`] out. No GPU and no window types, so it can be tested headless.
 //!
-//! Phase 1: one glass pane. While the shell is integrated the pane shows the block list
-//! (header, command, output) with our input editor pinned to the bottom; a full-screen
-//! app or a plain (Classic) terminal shows the emulator grid over the whole pane body.
-//! Only the visible lines are laid out and drawn.
+//! Phase 2: the title bar with tabs, the rail, the active tab's split tree of panes with
+//! headers, magnify (with a blurred, dimmed backdrop), the theme drawer and toasts. Pane
+//! content is in [`pane`], the drawer in [`drawer`].
 
-use std::path::Path;
+mod drawer;
+mod pane;
 
-use tb_app::{App, InputMode};
-use tb_scene::{
-    Background, BackgroundKind, CellGlyph, CellMetrics, FontStyle, Layer, Panel, Quad, Rect, Rgba, Scene,
-};
-use tb_term::{Block, BlockKind, CursorStyle, Emulator, GridSize, Palette, Phase, Rgb, Session, attr};
+use std::time::Instant;
+
+use tb_app::{Action, App, Geometry, Hit, MagnifyGeom, Overlay, PaneButton, PaneGeom};
+use tb_config::Tokens;
+use tb_layout::Dir;
+use tb_scene::{Blur, CellGlyph, CellMetrics, FontStyle, Layer, Panel, Quad, Rect, Rgba, Scene};
+use tb_term::GridSize;
 use unicode_width::UnicodeWidthChar;
 
-/// The theme's input values (FEATURES §7). Hard-coded "glass night" until config.toml and
-/// theme derivation arrive in Phase 2.
-#[derive(Clone, Debug)]
-pub struct Theme {
-    pub background: Background,
-    pub pane_tint: Rgba,
-    pub pane_opacity: f32,
-    pub pane_border: f32,
-    pub pane_radius: f32,
-    pub accent: Rgba,
-}
+pub use pane::{Clock, set_clock, short_path};
 
-impl Default for Theme {
-    fn default() -> Self {
-        let h = |s| Rgba::hex(s).unwrap();
-        Theme {
-            background: Background {
-                kind: BackgroundKind::Mesh,
-                colors: [h("#0b0d14"), h("#1e2a4a"), h("#3b1f4a")],
-                angle_deg: 135.0,
-            },
-            pane_tint: h("#141824"),
-            pane_opacity: 0.55,
-            pane_border: 0.10,
-            pane_radius: 10.0,
-            accent: h("#7aa2f7"),
-        }
-    }
-}
-
-/// Logical-pixel constants (scaled by the display's scale factor).
-const TITLEBAR: f32 = 30.0;
-const MARGIN: f32 = 8.0;
+/// Logical-pixel constants (scaled by the display's scale factor), after the demo.
+const TITLEBAR: f32 = 36.0;
+/// Room for the window's traffic lights.
+const LIGHTS: f32 = 78.0;
+const TAB_PAD: f32 = 14.0;
+const TAB_MAX: f32 = 200.0;
+const RAIL: f32 = 52.0;
+const RAIL_BUTTON: f32 = 44.0;
+const WORKSPACE_PAD: f32 = 8.0;
+const GAP: f32 = 8.0;
+const HEADER: f32 = 28.0;
 const PADDING: f32 = 10.0;
-/// Space between blocks, in rows.
-const BLOCK_GAP: f32 = 0.6;
-/// Completion menu: rows shown at most.
-const MENU_ROWS: usize = 8;
+const DRAWER_W: f32 = 320.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Layout {
-    pub pane: Rect,
-    /// The pane minus its padding: where the grid, blocks and input go.
-    pub body: Rect,
-    pub grid: GridSize,
+/// The window and fonts the layout is for.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    pub width: f32,
+    pub height: f32,
     pub scale: f32,
     pub cell: CellMetrics,
+    pub small: CellMetrics,
 }
 
-pub fn layout(width: f32, height: f32, scale: f32, cell: CellMetrics) -> Layout {
-    let pane = Rect::new(
-        MARGIN * scale,
-        TITLEBAR * scale,
-        (width - 2.0 * MARGIN * scale).max(0.0),
-        (height - (TITLEBAR + MARGIN) * scale).max(0.0),
-    );
-    let body = pane.inset(PADDING * scale);
-    let cols = ((body.w / cell.width).floor() as u16).max(4);
-    let rows = ((body.h / cell.height).floor() as u16).max(1);
-    Layout { pane, body, grid: GridSize { cols, rows, cell_w: cell.width as u16, cell_h: cell.height as u16 }, scale, cell }
-}
-
-/// A built frame plus what the binary needs for input: the scroll range and where the
-/// live terminal screen is (for mouse reporting).
-pub struct Frame {
-    pub scene: Scene,
-    /// Rows the block list can scroll up.
-    pub max_scroll: f32,
-    /// Top-left of the live emulator screen in physical pixels, if it is on screen.
-    pub screen_origin: Option<(f32, f32)>,
-}
-
-fn rgba(c: Rgb) -> Rgba {
-    Rgba::rgb8(c.r, c.g, c.b)
-}
-
-/// Colours derived from the palette and theme (a stand-in for Phase 2's derivation).
-struct Tones {
-    fg: Rgba,
-    dim: Rgba,
-    faint: Rgba,
-    accent: Rgba,
-    ok: Rgba,
-    err: Rgba,
-    warn: Rgba,
-    bg: Rgba,
-    cursor: Rgba,
+/// Every colour the UI draws with (from the theme's derived tokens and palette).
+#[derive(Clone, Debug)]
+pub(crate) struct Tones {
+    pub fg: Rgba,
+    pub dim: Rgba,
+    pub faint: Rgba,
+    pub ghost: Rgba,
+    pub accent: Rgba,
+    pub on_accent: Rgba,
+    pub ok: Rgba,
+    pub err: Rgba,
+    pub warn: Rgba,
+    /// The pane tint, opaque: text drawn on the block cursor.
+    pub bg: Rgba,
+    pub cursor: Rgba,
+    pub surface: Rgba,
+    pub ink: Rgba,
+    pub hover: Rgba,
+    pub line: Rgba,
+    pub k: Tokens,
 }
 
 impl Tones {
-    fn new(p: &Palette, theme: &Theme) -> Tones {
-        let fg = rgba(p.foreground());
+    fn new(app: &App) -> Tones {
+        let k = &app.tokens;
+        let p = &app.palette;
+        let c = |c: tb_term::Rgb| Rgba::rgb8(c.r, c.g, c.b);
         Tones {
-            fg,
-            dim: fg.with_alpha(0.5),
-            faint: fg.with_alpha(0.08),
-            accent: theme.accent,
-            ok: rgba(p.get(2)),
-            err: rgba(p.get(1)),
-            warn: rgba(p.get(3)),
-            bg: rgba(p.background()),
-            cursor: rgba(p.cursor()),
+            fg: k.fg,
+            dim: k.fg_dim,
+            faint: k.ink.with_alpha(0.08),
+            ghost: k.ghost,
+            accent: k.accent,
+            on_accent: k.on_accent,
+            ok: k.ok,
+            err: k.err,
+            warn: k.warn,
+            bg: c(p.background()),
+            cursor: c(p.cursor()),
+            surface: k.surface,
+            ink: k.ink,
+            hover: k.hover,
+            line: k.line,
+            k: k.clone(),
         }
     }
 }
 
-/// Places monospace text and cells into a layer.
-struct Painter {
-    layer: Layer,
-    cw: f32,
-    ch: f32,
-    line: f32,
+fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    Rect::new(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w), m(a.h, b.h))
 }
 
-impl Painter {
-    fn new(clip: Rect, cell: CellMetrics, scale: f32) -> Painter {
-        Painter {
-            layer: Layer { clip: Some(clip), ..Default::default() },
-            cw: cell.width,
-            ch: cell.height,
-            line: (1.0 * scale).round().max(1.0),
-        }
-    }
-
-    /// Draw `s` from (x, y); returns the x after it. Stops at `max_x`.
-    fn text(&mut self, x: f32, y: f32, s: &str, color: Rgba, bold: bool, max_x: f32) -> f32 {
-        let mut x = x;
-        for c in s.chars() {
-            let w = c.width().unwrap_or(0) as f32;
-            if w == 0.0 {
-                continue;
-            }
-            if x + w * self.cw > max_x + 0.5 {
-                break;
-            }
-            if c != ' ' {
-                self.layer.glyphs.push(CellGlyph { x, y, ch: c, style: FontStyle { bold, italic: false }, color });
-            }
-            x += w * self.cw;
-        }
-        x
-    }
-
-    fn quad(&mut self, rect: Rect, color: Rgba) {
-        self.layer.quads.push(Quad::new(rect, color));
-    }
-
-    /// One terminal cell with its background and decorations.
-    #[allow(clippy::too_many_arguments)]
-    fn cell(&mut self, x: f32, y: f32, c: char, wide: bool, fg: Rgba, bg: Option<Rgba>, a: u8) {
-        let w = if wide { 2.0 * self.cw } else { self.cw };
-        if let Some(bg) = bg {
-            self.quad(Rect::new(x, y, w, self.ch), bg);
-        }
-        if a & attr::UNDERLINE != 0 {
-            self.quad(Rect::new(x, y + self.ch - 2.0 * self.line, w, self.line), fg);
-        }
-        if a & attr::STRIKE != 0 {
-            self.quad(Rect::new(x, y + (self.ch / 2.0).round(), w, self.line), fg);
-        }
-        if c != ' ' && a & attr::HIDDEN == 0 {
-            let style = FontStyle { bold: a & attr::BOLD != 0, italic: a & attr::ITALIC != 0 };
-            self.layer.glyphs.push(CellGlyph { x, y, ch: c, style, color: fg });
-        }
-    }
+fn contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
-/// Draw `rows` rows of the emulator's visible screen at `origin`, plus its cursor.
-fn draw_grid(p: &mut Painter, emu: &Emulator, origin: (f32, f32), rows: usize, cursor: Option<(bool, bool)>, t: &Tones) {
-    let (ox, oy) = origin;
-    let mut cells = Vec::new();
-    let cur = emu.visit_visible(|c| {
-        if (c.row as usize) < rows {
-            cells.push(c)
-        }
-    });
-    // cursor = Some((blink phase on, window focused)).
-    let cur = cur.filter(|c| (c.row as usize) < rows && c.style != CursorStyle::Hidden);
-    let cur = match (cur, cursor) {
-        (Some(c), Some((true, focused))) => Some((c, focused)),
-        _ => None,
-    };
-    let inverts = |col: u16, row: u16| matches!(cur, Some((c, true)) if c.style == CursorStyle::Block && c.col == col && c.row == row);
-    for c in &cells {
-        let a = (c.bold as u8 * attr::BOLD)
-            | (c.italic as u8 * attr::ITALIC)
-            | (c.underline as u8 * attr::UNDERLINE)
-            | (c.strike as u8 * attr::STRIKE);
-        let fg = if inverts(c.col, c.row) { t.bg } else { rgba(c.fg) };
-        let x = ox + c.col as f32 * p.cw;
-        let y = oy + c.row as f32 * p.ch;
-        p.cell(x, y, c.ch, c.wide, fg, c.bg.map(rgba), a);
-    }
-    if let Some((c, focused)) = cur {
-        let x = ox + c.col as f32 * p.cw;
-        let y = oy + c.row as f32 * p.ch;
-        let (cw, ch, line) = (p.cw, p.ch, p.line);
-        let bar = (2.0 * line).max(2.0);
-        let rects: Vec<Rect> = match (c.style, focused) {
-            (CursorStyle::Block, true) => vec![Rect::new(x, y, cw, ch)],
-            (CursorStyle::Beam, _) => vec![Rect::new(x, y, bar, ch)],
-            (CursorStyle::Underline, _) => vec![Rect::new(x, y + ch - bar, cw, bar)],
-            // Unfocused window: hollow block.
-            _ => vec![
-                Rect::new(x, y, cw, line),
-                Rect::new(x, y + ch - line, cw, line),
-                Rect::new(x, y, line, ch),
-                Rect::new(x + cw - line, y, line, ch),
-            ],
-        };
-        // Cursor quads go under the glyphs (layers draw quads first).
-        p.layer.quads.extend(rects.into_iter().map(|r| Quad::new(r, t.cursor)));
-    }
+/// Display width of `s` in cells.
+fn width(s: &str) -> usize {
+    s.chars().map(|c| c.width().unwrap_or(0)).sum()
 }
 
-/// Byte ranges of `text` wrapped at `cols` cells (hard newlines respected).
-fn wrap(text: &str, cols: usize) -> Vec<(usize, usize)> {
-    let cols = cols.max(1);
-    let mut rows = Vec::new();
-    let (mut start, mut width) = (0, 0);
-    for (i, c) in text.char_indices() {
-        if c == '\n' {
-            rows.push((start, i));
-            start = i + 1;
-            width = 0;
-            continue;
-        }
+/// Text in the chrome (small) font, cut to `max_w` pixels with an ellipsis.
+pub(crate) fn small_text(layer: &mut Layer, m: CellMetrics, x: f32, y: f32, s: &str, color: Rgba, max_w: f32) -> f32 {
+    let fits = (max_w / m.width).floor().max(0.0) as usize;
+    let total = width(s);
+    let mut x = x;
+    let mut used = 0;
+    for c in s.chars() {
         let w = c.width().unwrap_or(0);
-        if width + w > cols {
-            rows.push((start, i));
-            start = i;
-            width = 0;
-        }
-        width += w;
-    }
-    rows.push((start, text.len()));
-    rows
-}
-
-fn fmt_duration(d: std::time::Duration) -> String {
-    let ms = d.as_millis();
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else if ms < 60_000 {
-        format!("{:.1}s", d.as_secs_f64())
-    } else {
-        let s = d.as_secs();
-        format!("{}m {:02}s", s / 60, s % 60)
-    }
-}
-
-/// `~/…` for paths under home.
-pub fn short_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && s.starts_with(&home) => format!("~{}", &s[home.len()..]),
-        _ => s,
-    }
-}
-
-fn hms(t: std::time::SystemTime) -> String {
-    let (h, m, s) = tb_platform_time(t);
-    format!("{h:02}:{m:02}:{s:02}")
-}
-
-// tb-ui stays free of OS code; the binary installs the clock (tests use UTC).
-/// (hour, minute, second) of a time, in the local time zone.
-pub type Clock = fn(std::time::SystemTime) -> (u32, u32, u32);
-
-static CLOCK: std::sync::OnceLock<Clock> = std::sync::OnceLock::new();
-
-/// Install the local-time function used for block start times.
-pub fn set_clock(f: Clock) {
-    let _ = CLOCK.set(f);
-}
-
-fn tb_platform_time(t: std::time::SystemTime) -> (u32, u32, u32) {
-    if let Some(f) = CLOCK.get() {
-        return f(t);
-    }
-    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    (((s / 3600) % 24) as u32, ((s / 60) % 60) as u32, (s % 60) as u32)
-}
-
-/// Rows a block takes in the list (header + command + output), excluding the gap.
-fn block_rows(b: &Block, s: &Session, cols: u16) -> f32 {
-    let cmd = if b.kind == BlockKind::Command { wrap(&b.command, cols as usize - 2).len() } else { 0 };
-    let live = if b.live && !s.emu.modes().alt_screen { s.emu.used_rows() as u32 } else { 0 };
-    let out = if b.out.is_empty() { 0 } else { b.out.rows(cols) };
-    1.0 + cmd as f32 + (out + live) as f32
-}
-
-pub fn build(app: &App, l: &Layout, theme: &Theme) -> Frame {
-    let t = Tones::new(&app.palette, theme);
-    let pane_panel = Panel {
-        rect: l.pane,
-        radius: theme.pane_radius * l.scale,
-        tint: theme.pane_tint,
-        opacity: theme.pane_opacity,
-        border: theme.pane_border,
-        border_width: (1.0 * l.scale).round().max(1.0),
-    };
-    let mut frame = Frame {
-        scene: Scene { background: theme.background, panels: vec![pane_panel], layers: Vec::new() },
-        max_scroll: 0.0,
-        screen_origin: None,
-    };
-    let term = app.pane.term();
-    let s = &term.session;
-    let mode = app.pane.mode;
-    let cursor = Some((app.cursor_on(), app.focused));
-
-    // Full screen, or a plain terminal: the grid owns the whole body.
-    if matches!(mode, InputMode::FullScreen | InputMode::Classic) {
-        let mut p = Painter::new(l.pane, l.cell, l.scale);
-        let origin = (l.body.x, l.body.y);
-        draw_grid(&mut p, &s.emu, origin, l.grid.rows as usize, cursor, &t);
-        frame.screen_origin = Some(origin);
-        frame.scene.layers.push(p.layer);
-        return frame;
-    }
-
-    let (cw, ch) = (l.cell.width, l.cell.height);
-    let cols = l.grid.cols;
-    let editing = mode == InputMode::Editing;
-
-    // ---- input area (bottom), only while the shell is idle ----
-    let (edit_rows, caret) = app.pane.editor.layout(cols as usize - 2);
-    let input_h = if editing { (1 + edit_rows.len()) as f32 * ch + (6.0 * l.scale).round() } else { 0.0 };
-    let list = Rect::new(l.body.x, l.body.y, l.body.w, (l.body.h - input_h).max(0.0));
-
-    // ---- block list ----
-    let gap = (BLOCK_GAP * ch).round();
-    let startup_rows = if s.phase == Phase::Startup { s.emu.content_rows() } else { 0 };
-    let heights: Vec<f32> = s.blocks.iter().map(|b| block_rows(b, s, cols) * ch + gap).collect();
-    let total: f32 = heights.iter().sum::<f32>() + startup_rows as f32 * ch;
-    frame.max_scroll = ((total - list.h) / ch).max(0.0).ceil();
-    let scroll = app.pane.scroll.min(frame.max_scroll) * ch;
-    let mut y = if total <= list.h { list.y } else { list.y + list.h - total + scroll };
-    let bottom = list.y + list.h;
-    let mut p = Painter::new(Rect::new(l.pane.x, list.y, l.pane.w, list.h), l.cell, l.scale);
-    let max_x = l.body.x + cols as f32 * cw;
-
-    for (b, &h) in s.blocks.iter().zip(&heights) {
-        if y + h < list.y {
-            y += h;
+        if w == 0 {
             continue;
         }
-        if y > bottom {
+        if total > fits && used + w + 1 > fits {
+            if fits > used {
+                layer.glyphs.push(CellGlyph { x, y, ch: '…', style: FontStyle::SMALL, color });
+                x += m.width;
+            }
             break;
         }
-        draw_block(&mut p, b, s, (l.body.x, y), cols, max_x, (list.y, bottom), mode, cursor, &t, l.scale, &mut frame);
-        y += h;
+        if c != ' ' {
+            layer.glyphs.push(CellGlyph { x, y, ch: c, style: FontStyle::SMALL, color });
+        }
+        x += w as f32 * m.width;
+        used += w;
     }
-    if startup_rows > 0 {
-        // Shell startup is still printing (or asking something): show it live.
-        draw_grid(&mut p, &s.emu, (l.body.x, y), startup_rows, cursor, &t);
-        frame.screen_origin = Some((l.body.x, y));
-    }
-    frame.scene.layers.push(p.layer);
-
-    if editing {
-        draw_input(app, l, &t, list, &edit_rows, caret, &mut frame);
-    }
-    frame
+    x
 }
 
+/// Same, in the terminal font (icons that should be full size).
+fn big_text(layer: &mut Layer, m: CellMetrics, x: f32, y: f32, s: &str, color: Rgba) -> f32 {
+    let mut x = x;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0) as f32;
+        if c != ' ' && w > 0.0 {
+            layer.glyphs.push(CellGlyph { x, y, ch: c, style: FontStyle::default(), color });
+        }
+        x += w * m.width;
+    }
+    x
+}
+
+/// The rail's buttons (FEATURES §2): openers on top, drawer toggles at the bottom.
+/// Widgets, plugins and the layouts drawer arrive in Phase 4.
+const RAIL_TOP: &[(Action, &str, &str)] = &[(Action::NewPane, "›_", "term")];
+const RAIL_BOTTOM: &[(Action, &str, &str)] = &[(Action::ThemeDrawer, "◐", "theme")];
+
+fn grid_for(body: Rect, cell: CellMetrics) -> GridSize {
+    let cols = ((body.w / cell.width).floor() as u16).max(4);
+    let rows = ((body.h / cell.height).floor() as u16).max(1);
+    GridSize { cols, rows, cell_w: cell.width as u16, cell_h: cell.height as u16 }
+}
+
+fn pane_parts(rect: Rect, s: f32) -> (Rect, Rect, Vec<(PaneButton, Rect)>) {
+    let header = Rect::new(rect.x, rect.y, rect.w, (HEADER * s).round());
+    let content = Rect::new(rect.x, header.y + header.h, rect.w, (rect.h - header.h).max(0.0));
+    let body = content.inset(PADDING * s);
+    let bw = (24.0 * s).round();
+    let bh = (20.0 * s).round();
+    let by = header.y + ((header.h - bh) / 2.0).round();
+    let right = header.x + header.w - (6.0 * s).round();
+    let buttons = vec![
+        (PaneButton::Close, Rect::new(right - bw, by, bw, bh)),
+        (PaneButton::Magnify, Rect::new(right - 2.0 * bw - 2.0 * s, by, bw, bh)),
+    ];
+    (header, body, buttons)
+}
+
+/// Where everything goes, for the app's current state. Also the hit regions.
+pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
+    let s = w.scale;
+    let window = Rect::new(0.0, 0.0, w.width, w.height);
+    let titlebar = Rect::new(0.0, 0.0, w.width, (TITLEBAR * s).round());
+    let mut g = Geometry { scale: s, cell: Some(w.cell), small: Some(w.small), window, titlebar, ..Default::default() };
+
+    // Tabs.
+    let mut x = (LIGHTS * s).round();
+    let close_w = (18.0 * s).round();
+    for i in 0..app.tabs.len() {
+        let label = app.tab_title(i);
+        let tw =
+            ((width(&label) as f32 * w.small.width) + 2.0 * TAB_PAD * s + close_w + 6.0 * s).min(TAB_MAX * s).round();
+        let r = Rect::new(x, 0.0, tw, titlebar.h);
+        let close =
+            Rect::new(r.x + r.w - close_w - (8.0 * s).round(), r.y + ((r.h - close_w) / 2.0).round(), close_w, close_w);
+        g.hits.push((r, Hit::Tab(i)));
+        g.hits.push((close, Hit::TabClose(i)));
+        g.tabs.push((r, close));
+        x += tw;
+    }
+    let pb = (30.0 * s).round();
+    g.new_tab = Rect::new(x + (4.0 * s).round(), ((titlebar.h - pb) / 2.0).round(), pb, pb);
+    g.hits.push((g.new_tab, Hit::Action(Action::NewTab)));
+
+    // Rail.
+    let main = Rect::new(0.0, titlebar.h, w.width, (w.height - titlebar.h).max(0.0));
+    let rail_w = if app.config.general.rail { (RAIL * s).round() } else { 0.0 };
+    if rail_w > 0.0 {
+        let rail = Rect::new(main.x + main.w - rail_w, main.y, rail_w, main.h);
+        let bh = (RAIL_BUTTON * s).round();
+        let inset = (4.0 * s).round();
+        let mut y = rail.y + (8.0 * s).round();
+        for (a, ..) in RAIL_TOP {
+            g.hits.push((Rect::new(rail.x + inset, y, rail.w - 2.0 * inset, bh), Hit::Action(*a)));
+            y += bh + 2.0 * s;
+        }
+        let mut y = rail.y + rail.h - (8.0 * s).round();
+        for (a, ..) in RAIL_BOTTOM.iter().rev() {
+            y -= bh;
+            g.hits.push((Rect::new(rail.x + inset, y, rail.w - 2.0 * inset, bh), Hit::Action(*a)));
+            y -= 2.0 * s;
+        }
+        g.rail = Some(rail);
+    }
+    g.workspace = Rect::new(main.x, main.y, main.w - rail_w, main.h);
+
+    // Panes.
+    let tab = app.tab();
+    let area = g.workspace.inset((WORKSPACE_PAD * s).round());
+    let placed = tab.tree.place(area, (GAP * s).round());
+    let magnify = tab.magnify.and_then(|m| {
+        let slot = placed.rect(m.pane)?;
+        Some((m, slot))
+    });
+    let target = {
+        let a = g.workspace;
+        Rect::new(a.x + (a.w * 0.05).round(), a.y + (a.h * 0.05).round(), (a.w * 0.9).round(), (a.h * 0.9).round())
+    };
+    let mut magnified_geom = None;
+    for (i, &(id, rect)) in placed.panes.iter().enumerate() {
+        let (drawn, final_rect) = match magnify {
+            Some((m, slot)) if m.pane == id => {
+                let p = m.progress(now);
+                g.magnify = Some(MagnifyGeom { pane: id, slot, progress: p });
+                (lerp(slot, target, p), if m.closing { slot } else { target })
+            }
+            _ => (rect, rect),
+        };
+        let (header, body, buttons) = pane_parts(drawn, s);
+        let (_, final_body, _) = pane_parts(final_rect, s);
+        let pg = PaneGeom { id, number: i + 1, rect: drawn, header, body, grid: grid_for(final_body, w.cell), buttons };
+        if g.magnify.as_ref().is_some_and(|m| m.pane == id) {
+            magnified_geom = Some(pg.clone());
+        } else {
+            push_pane_hits(&mut g.hits, &pg);
+        }
+        g.panes.push(pg);
+    }
+    g.gaps = placed.gaps;
+    if magnify.is_none() {
+        for (i, gap) in g.gaps.iter().enumerate() {
+            // A slightly wider grab area than the visible gap.
+            let r = match gap.dir {
+                Dir::Row => Rect::new(gap.rect.x - 2.0 * s, gap.rect.y, gap.rect.w + 4.0 * s, gap.rect.h),
+                Dir::Col => Rect::new(gap.rect.x, gap.rect.y - 2.0 * s, gap.rect.w, gap.rect.h + 4.0 * s),
+            };
+            g.hits.push((r, Hit::Gap(i)));
+        }
+    }
+    if let Some(pg) = magnified_geom {
+        g.hits.push((window, Hit::MagnifyBackdrop));
+        push_pane_hits(&mut g.hits, &pg);
+    }
+
+    // The drawer (over everything but the rail and title bar).
+    if let Some(Overlay::Theme(_)) = &app.overlay {
+        let m = (WORKSPACE_PAD * s).round();
+        let dw = (DRAWER_W * s).round().min(g.workspace.w - 2.0 * m);
+        let r = Rect::new(g.workspace.x + g.workspace.w - dw - m, g.workspace.y + m, dw, g.workspace.h - 2.0 * m);
+        g.hits.push((r, Hit::Drawer));
+        for c in drawer::controls(r, w) {
+            if let Some(h) = c.hit {
+                g.hits.push((c.rect, Hit::Theme(h)));
+            }
+        }
+        g.drawer = Some(r);
+    }
+    g
+}
+
+fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
+    hits.push((pg.rect, Hit::PaneBody(pg.id)));
+    hits.push((pg.header, Hit::PaneHeader(pg.id)));
+    for (b, r) in &pg.buttons {
+        hits.push((*r, Hit::PaneButton(pg.id, *b)));
+    }
+}
+
+/// What drawing a pane found out: (pane, max scroll in rows, live screen origin).
+pub type PaneDrawn = (u64, f32, Option<(f32, f32)>);
+
+/// A built frame plus what the app needs back: per pane, the scroll range and where
+/// the live terminal screen is.
+pub struct Frame {
+    pub scene: Scene,
+    pub panes: Vec<PaneDrawn>,
+}
+
+pub fn build(app: &App, g: &Geometry) -> Frame {
+    let t = Tones::new(app);
+    let s = g.scale;
+    let (Some(cell), Some(small)) = (g.cell, g.small) else {
+        return Frame { scene: Scene::new(t.k.background), panes: Vec::new() };
+    };
+    let mut scene = Scene::new(t.k.background);
+    // Window opacity applies to the pane area only; the title bar and rail stay opaque.
+    scene.see_through = Some(g.workspace);
+    let mut frame_panes = Vec::new();
+    let line = (1.0 * s).round().max(1.0);
+    let hover = |r: Rect| contains(r, app.pointer.0, app.pointer.1);
+
+    // ---- title bar ----
+    let mut chrome = Layer::default();
+    let mut bar = Panel::new(g.titlebar, 0.0, t.k.tint, t.k.opacity * 0.75);
+    bar.border = Rgba::default();
+    chrome.panels.push(bar);
+    chrome.quads.push(Quad::new(Rect::new(0.0, g.titlebar.h - line, g.titlebar.w, line), t.line));
+    let ty = g.titlebar.y + ((g.titlebar.h - small.height) / 2.0).round();
+    for (i, (r, close)) in g.tabs.iter().enumerate() {
+        let active = i == app.active;
+        if active {
+            chrome.quads.push(Quad::new(*r, t.hover));
+            chrome.quads.push(Quad::new(Rect::new(r.x, r.y + r.h - 2.0 * s, r.w, 2.0 * s), t.accent));
+        } else if hover(*r) {
+            chrome.quads.push(Quad::new(*r, t.hover.with_alpha(t.hover.a * 0.6)));
+        }
+        let color = if active { t.fg } else { t.dim };
+        let label = app.tab_title(i);
+        small_text(&mut chrome, small, r.x + TAB_PAD * s, ty, &label, color, close.x - r.x - TAB_PAD * s - 4.0 * s);
+        if hover(*r) || active {
+            if hover(*close) {
+                chrome.quads.push(Quad::rounded(*close, t.hover, 4.0 * s));
+            }
+            let cx = close.x + ((close.w - small.width) / 2.0).round();
+            small_text(&mut chrome, small, cx, ty, "✕", if hover(*close) { t.fg } else { t.dim }, small.width * 2.0);
+        }
+    }
+    let nt = g.new_tab;
+    if hover(nt) {
+        chrome.quads.push(Quad::rounded(nt, t.hover, 6.0 * s));
+    }
+    let nx = nt.x + ((nt.w - cell.width) / 2.0).round();
+    big_text(&mut chrome, cell, nx, nt.y + ((nt.h - cell.height) / 2.0).round(), "+", t.dim);
+
+    // ---- rail ----
+    if let Some(rail) = g.rail {
+        let mut p = Panel::new(rail, 0.0, t.k.tint, t.k.opacity * 0.75);
+        p.border = Rgba::default();
+        chrome.panels.push(p);
+        chrome.quads.push(Quad::new(Rect::new(rail.x, rail.y, line, rail.h), t.line));
+        let drawer_open = matches!(app.overlay, Some(Overlay::Theme(_)));
+        let items = RAIL_TOP.iter().chain(RAIL_BOTTOM.iter());
+        for (a, icon, label) in items {
+            let Some((r, _)) =
+                g.hits.iter().find(|(r, h)| *h == Hit::Action(*a) && contains(rail, r.x + 1.0, r.y + 1.0))
+            else {
+                continue;
+            };
+            let on = *a == Action::ThemeDrawer && drawer_open;
+            if on {
+                chrome.quads.push(Quad::rounded(*r, t.accent.with_alpha(0.18), 6.0 * s));
+            } else if hover(*r) {
+                chrome.quads.push(Quad::rounded(*r, t.hover, 6.0 * s));
+            }
+            let color = if on || hover(*r) { t.fg } else { t.dim };
+            let iw = width(icon) as f32 * cell.width;
+            big_text(&mut chrome, cell, r.x + ((r.w - iw) / 2.0).round(), r.y + 3.0 * s, icon, color);
+            let lw = width(label) as f32 * small.width;
+            small_text(
+                &mut chrome,
+                small,
+                r.x + ((r.w - lw) / 2.0).round(),
+                r.y + 3.0 * s + cell.height,
+                label,
+                color,
+                r.w,
+            );
+        }
+    }
+    scene.layers.push(chrome);
+
+    // ---- gaps (a subtle handle while hovered or dragged) ----
+    if g.magnify.is_none() {
+        let mut gl = Layer::default();
+        for (i, gap) in g.gaps.iter().enumerate() {
+            let active = app.resize_cursor().is_some()
+                && g.hit(app.pointer.0, app.pointer.1).is_some_and(|(_, h)| h == Hit::Gap(i));
+            if active {
+                let r = match gap.dir {
+                    Dir::Row => Rect::new(
+                        gap.rect.x + gap.rect.w / 2.0 - s,
+                        gap.rect.y + 10.0 * s,
+                        2.0 * s,
+                        gap.rect.h - 20.0 * s,
+                    ),
+                    Dir::Col => Rect::new(
+                        gap.rect.x + 10.0 * s,
+                        gap.rect.y + gap.rect.h / 2.0 - s,
+                        gap.rect.w - 20.0 * s,
+                        2.0 * s,
+                    ),
+                };
+                gl.quads.push(Quad::rounded(r, t.accent.with_alpha(0.6), s));
+            }
+        }
+        scene.layers.push(gl);
+    }
+
+    // ---- panes ----
+    let focused = app.focused_id();
+    let magnified = g.magnify.as_ref().map(|m| m.pane);
+    for pg in g.panes.iter().filter(|p| Some(p.id) != magnified) {
+        let out = draw_pane_with_chrome(app, pg, focused == pg.id, false, &t, cell, small, s);
+        frame_panes.push((pg.id, out.max_scroll, out.screen_origin));
+        scene.layers.extend(out.layers);
+    }
+
+    // ---- magnify: blur what is behind, dim it, draw the pane above ----
+    if let Some(m) = &g.magnify {
+        scene.blur = Some(Blur { at: scene.layers.len(), radius: 6.0 * s });
+        let mut back = Layer::default();
+        let mut dim = Panel::new(g.window, 0.0, Rgba::new(0.0, 0.0, 0.0, 1.0), 0.28);
+        dim.backdrop = true;
+        dim.alpha = m.progress;
+        back.panels.push(dim);
+        // The pane's old slot: a dashed outline.
+        dashed(&mut back, m.slot, t.accent.with_alpha(0.45 * m.progress), line, 6.0 * s, 4.0 * s);
+        scene.layers.push(back);
+        if let Some(pg) = g.pane(m.pane) {
+            let out = draw_pane_with_chrome(app, pg, focused == pg.id, true, &t, cell, small, s);
+            frame_panes.push((pg.id, out.max_scroll, out.screen_origin));
+            scene.layers.extend(out.layers);
+        }
+    }
+
+    // ---- drawer ----
+    if let (Some(Overlay::Theme(ed)), Some(r)) = (&app.overlay, g.drawer) {
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        scene.layers.extend(drawer::draw(app, ed, r, &t, cell, small, s));
+    }
+
+    // ---- toasts (top centre of the workspace, clear of the input) ----
+    if !app.toasts.is_empty() {
+        let mut tl = Layer::default();
+        let mut y = g.workspace.y + (WORKSPACE_PAD * s).round() + (HEADER * s).round() + (8.0 * s).round();
+        let max_chars = ((g.workspace.w * 0.8) / small.width) as usize;
+        for toast in &app.toasts {
+            let n = width(&toast.text).min(max_chars);
+            let tw = n as f32 * small.width + 28.0 * s;
+            let th = small.height + 16.0 * s;
+            let r = Rect::new(g.workspace.x + ((g.workspace.w - tw) / 2.0).round(), y, tw.round(), th.round());
+            let mut p = Panel::new(r, 8.0 * s, t.k.tint, t.k.opacity.max(0.94));
+            p.border = if toast.error { t.err } else { t.line };
+            p.border_width = line;
+            tl.panels.push(p);
+            let color = if toast.error { t.err } else { t.fg };
+            small_text(&mut tl, small, r.x + 14.0 * s, r.y + 8.0 * s, &toast.text, color, r.w - 28.0 * s);
+            y += th + 6.0 * s;
+        }
+        scene.layers.push(tl);
+    }
+
+    Frame { scene, panes: frame_panes }
+}
+
+/// Dashed rectangle outline made of small quads.
+fn dashed(layer: &mut Layer, r: Rect, color: Rgba, lw: f32, dash: f32, gap: f32) {
+    if color.a <= 0.0 {
+        return;
+    }
+    let step = dash + gap;
+    let mut x = r.x;
+    while x < r.x + r.w {
+        let w = dash.min(r.x + r.w - x);
+        layer.quads.push(Quad::new(Rect::new(x, r.y, w, lw), color));
+        layer.quads.push(Quad::new(Rect::new(x, r.y + r.h - lw, w, lw), color));
+        x += step;
+    }
+    let mut y = r.y;
+    while y < r.y + r.h {
+        let h = dash.min(r.y + r.h - y);
+        layer.quads.push(Quad::new(Rect::new(r.x, y, lw, h), color));
+        layer.quads.push(Quad::new(Rect::new(r.x + r.w - lw, y, lw, h), color));
+        y += step;
+    }
+}
+
+/// One pane: glass panel, header, then its content.
 #[allow(clippy::too_many_arguments)]
-fn draw_block(
-    p: &mut Painter,
-    b: &Block,
-    s: &Session,
-    (x0, y0): (f32, f32),
-    cols: u16,
-    max_x: f32,
-    (top, bottom): (f32, f32),
-    mode: InputMode,
-    cursor: Option<(bool, bool)>,
-    t: &Tones,
-    scale: f32,
-    frame: &mut Frame,
-) {
-    let (cw, ch) = (p.cw, p.ch);
-    let palette = s.emu.palette();
-    let rows = block_rows(b, s, cols);
-    if b.failed() {
-        let edge = (3.0 * scale).round();
-        p.layer.quads.push(Quad::rounded(Rect::new(x0 - 6.0 * scale, y0, edge, rows * ch), t.err, edge / 2.0));
-    }
-
-    // Header: status · duration · cwd · start time · lines.
-    let mut x = x0;
-    let (status, color) = match (b.kind, b.live, b.exit) {
-        (BlockKind::Startup, _, _) => ("shell startup".to_string(), t.warn),
-        (_, true, _) => ("◐ running".to_string(), t.warn),
-        (_, false, Some(0)) => ("✓ 0".to_string(), t.ok),
-        (_, false, Some(c)) => (format!("✗ {c}"), t.err),
-        (_, false, None) => ("✓".to_string(), t.dim),
-    };
-    if y0 + ch > top && y0 < bottom {
-        x = p.text(x, y0, &status, color, false, max_x);
-        let mut parts = Vec::new();
-        if let Some(d) = b.duration {
-            parts.push(fmt_duration(d));
-        }
-        if let Some(cwd) = &b.cwd {
-            parts.push(short_path(cwd));
-        }
-        parts.push(hms(b.started_at));
-        let n = b.out.len() + b.out.dropped().map_or(0, |(d, _)| d as usize);
-        if n > 0 && !b.live {
-            parts.push(format!("{n} line{}", if n == 1 { "" } else { "s" }));
-        }
-        for part in parts {
-            x = p.text(x, y0, "  ", t.dim, false, max_x);
-            x = p.text(x, y0, &part, t.dim, false, max_x);
-        }
-    }
-    let mut y = y0 + ch;
-
-    // Command.
-    if b.kind == BlockKind::Command {
-        let prompt = if b.failed() { t.err } else { t.accent };
-        for (i, (a, e)) in wrap(&b.command, cols as usize - 2).into_iter().enumerate() {
-            if y + ch > top && y < bottom {
-                if i == 0 {
-                    p.text(x0, y, "❯", prompt, false, max_x);
-                }
-                p.text(x0 + 2.0 * cw, y, &b.command[a..e], t.fg, true, max_x);
-            }
-            y += ch;
-        }
-    }
-
-    // Frozen output: jump to the first visible line (row index), draw until the bottom.
-    let out = &b.out;
-    let marker_at = out.dropped().map(|(_, at)| at);
-    let y_out = y;
-    if !out.is_empty() {
-        let skip = ((top - y_out) / ch).floor().max(0.0) as u32;
-        let marker_row = marker_at.map(|a| out.rows_before(cols, a));
-        let target = match marker_row {
-            Some(m) if skip > m => skip - 1,
-            _ => skip,
-        };
-        let (first, first_row) = out.line_at_row(cols, target);
-        let below_marker = |i: usize| marker_at.is_some_and(|a| i >= a) as u32;
-        y = y_out + (first_row + below_marker(first)) as f32 * ch;
-        let marker = |p: &mut Painter, y: f32| {
-            if y + ch > top && y < bottom {
-                let n = out.dropped().map_or(0, |(n, _)| n);
-                p.text(x0, y, &format!("··· {n} lines dropped (scrollback cap)"), t.dim, false, max_x);
-            }
-        };
-        for i in first..out.len() {
-            if marker_at == Some(i) {
-                if i == first {
-                    marker(p, y - ch);
-                } else {
-                    marker(p, y);
-                    y += ch;
-                }
-            }
-            if y >= bottom {
-                return;
-            }
-            let ly = y;
-            out.visit_line(i, |off, c, style| {
-                let (fg, bg) = tb_term::resolve_style(style, palette);
-                let row = (off / cols as u32) as f32;
-                let col = (off % cols as u32) as f32;
-                let cy = ly + row * ch;
-                if cy + ch > top && cy < bottom {
-                    let wide = c.width().unwrap_or(1) == 2;
-                    p.cell(x0 + col * cw, cy, c, wide, rgba(fg), bg.map(rgba), style.attr);
-                }
-            });
-            y += out.line_rows(i, cols) as f32 * ch;
-        }
-        y = y_out + out.rows(cols) as f32 * ch;
-    }
-
-    // The live screen of a running command.
-    if b.live && !s.emu.modes().alt_screen {
-        let used = s.emu.used_rows();
-        if y < bottom && y + used as f32 * ch > top {
-            let cur = if mode == InputMode::Running { cursor } else { None };
-            draw_grid(p, &s.emu, (x0, y), used, cur, t);
-        }
-        frame.screen_origin = Some((x0, y));
-    }
-}
-
-fn draw_input(
+fn draw_pane_with_chrome(
     app: &App,
-    l: &Layout,
+    pg: &PaneGeom,
+    focused: bool,
+    magnified: bool,
     t: &Tones,
-    list: Rect,
-    edit_rows: &[std::ops::Range<usize>],
-    caret: (usize, usize),
-    frame: &mut Frame,
-) {
-    let (cw, ch) = (l.cell.width, l.cell.height);
-    let s = l.scale;
-    let ed = &app.pane.editor;
-    let text = ed.text();
-    let x0 = l.body.x;
-    let max_x = l.body.x + l.grid.cols as f32 * cw;
-    let mut p = Painter::new(l.pane, l.cell, l.scale);
-    let top = list.y + list.h + (6.0 * s).round();
+    cell: CellMetrics,
+    small: CellMetrics,
+    s: f32,
+) -> pane::PaneOut {
+    let Some(pane) = app.panes.get(&pg.id) else { return pane::PaneOut::default() };
+    let line = (1.0 * s).round().max(1.0);
+    let mut head = Layer::default();
+    let mut panel =
+        Panel::new(pg.rect, t.k.radius * s, t.k.tint, if magnified { t.k.opacity.max(0.9) } else { t.k.opacity });
+    panel.border = if focused { t.accent.with_alpha(0.6) } else { t.line };
+    panel.border_width = line;
+    panel.backdrop = magnified;
+    head.panels.push(panel);
 
-    // Separator between the blocks and the input.
-    p.quad(Rect::new(l.pane.x, top - (3.0 * s).round(), l.pane.w, p.line), t.faint);
-
-    // Context chips: cwd and git branch (FEATURES §5), then any notice.
-    let mut x = x0;
-    let chip = |p: &mut Painter, x: f32, label: &str, color: Rgba| -> f32 {
-        let w = label.chars().map(|c| c.width().unwrap_or(0)).sum::<usize>() as f32 * cw;
-        let pad = 0.6 * cw;
-        let rect = Rect::new(x, top + 1.0 * s, w + 2.0 * pad, ch - 2.0 * s);
-        p.layer.quads.push(Quad::rounded(rect, color.with_alpha(0.13), rect.h / 2.0));
-        p.text(x + pad, top, label, color, false, max_x);
-        x + w + 2.0 * pad + 0.6 * cw
-    };
-    if let Some(cwd) = &app.pane.cwd {
-        x = chip(&mut p, x, &short_path(cwd), t.fg.with_alpha(0.8));
-    }
-    if let Some(branch) = &app.pane.git_branch {
-        x = chip(&mut p, x, &format!("⎇ {branch}"), t.accent);
-    }
-    if let Some((msg, _)) = &app.notice {
-        p.text(x, top, msg, t.warn, false, max_x);
-    }
-
-    // The editor: `❯` then the text, wrapped; ghost suggestion dimmed after the caret.
-    let ey = top + ch;
-    let prompt_color = if !app.focused {
-        t.accent.with_alpha(0.35)
-    } else if app.cursor_on() {
-        t.accent
-    } else {
-        t.accent.with_alpha(0.15)
-    };
-    p.text(x0, ey, "❯", prompt_color, false, max_x);
-    let tx = x0 + 2.0 * cw;
-    let sel = ed.selection();
-    for (i, r) in edit_rows.iter().enumerate() {
-        let y = ey + i as f32 * ch;
-        let mut x = tx;
-        for (off, c) in text[r.clone()].char_indices() {
-            let at = r.start + off;
-            let w = c.width().unwrap_or(0) as f32 * cw;
-            if let Some(sel) = &sel
-                && sel.contains(&at)
-            {
-                p.quad(Rect::new(x, y, w.max(cw * 0.5), ch), t.accent.with_alpha(0.32));
-            }
-            if c != ' ' && w > 0.0 {
-                p.layer.glyphs.push(CellGlyph { x, y, ch: c, style: FontStyle::default(), color: t.fg });
-            }
-            x += w;
-        }
-        if i + 1 == edit_rows.len()
-            && let Some(g) = ed.ghost()
-        {
-            let first = g.lines().next().unwrap_or("");
-            p.text(x, y, first, t.dim.with_alpha(0.4), false, max_x);
+    // Header: number · icon · title (+ cwd) ··· magnify · close.
+    let h = pg.header;
+    head.clip = Some(pg.rect);
+    head.quads.push(Quad::new(Rect::new(h.x + line, h.y + h.h - line, h.w - 2.0 * line, line), t.line));
+    let ty = h.y + ((h.h - small.height) / 2.0).round();
+    let mut x = h.x + (8.0 * s).round();
+    let num = pg.number.to_string();
+    let bw = (width(&num) as f32 * small.width + 8.0 * s).max(16.0 * s).round();
+    let badge = Rect::new(x, h.y + ((h.h - 16.0 * s) / 2.0).round(), bw, (16.0 * s).round());
+    head.quads.push(Quad::rounded(badge, if focused { t.accent } else { t.hover }, 4.0 * s));
+    small_text(
+        &mut head,
+        small,
+        badge.x + ((bw - width(&num) as f32 * small.width) / 2.0).round(),
+        ty,
+        &num,
+        if focused { t.on_accent } else { t.dim },
+        bw,
+    );
+    x = badge.x + badge.w + (8.0 * s).round();
+    x = small_text(&mut head, small, x, ty, "›_", t.dim, 3.0 * small.width) + small.width;
+    let buttons_x = pg.buttons.iter().map(|(_, r)| r.x).fold(h.x + h.w, f32::min) - 6.0 * s;
+    let title = pane.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "zsh".into());
+    x = small_text(&mut head, small, x, ty, &title, if focused { t.fg } else { t.dim }, buttons_x - x);
+    if let Some(cwd) = &pane.cwd {
+        let c = short_path(cwd);
+        if !title.contains(&c) && buttons_x - x > 6.0 * small.width {
+            small_text(&mut head, small, x + small.width, ty, &c, t.dim, buttons_x - x - small.width);
         }
     }
-    if app.focused {
-        let cx = tx + caret.1 as f32 * cw;
-        let cy = ey + caret.0 as f32 * ch;
-        p.quad(Rect::new(cx, cy + 1.0 * s, (2.0 * s).round(), ch - 2.0 * s), t.cursor);
+    for (b, r) in &pg.buttons {
+        let hovered = contains(*r, app.pointer.0, app.pointer.1);
+        if hovered {
+            head.quads.push(Quad::rounded(*r, t.hover, 4.0 * s));
+        }
+        let icon = match (b, magnified) {
+            (PaneButton::Magnify, false) => "⤢",
+            (PaneButton::Magnify, true) => "⤡",
+            (PaneButton::Close, _) => "✕",
+        };
+        let ix = r.x + ((r.w - small.width) / 2.0).round();
+        small_text(&mut head, small, ix, ty, icon, if hovered { t.fg } else { t.dim }, small.width * 2.0);
     }
-    frame.scene.layers.push(p.layer);
 
-    // Completion menu, above the chips.
-    if let Some(menu) = ed.menu() {
-        let n = menu.items.len().min(MENU_ROWS);
-        let first = menu.selected.map_or(0, |sel| sel.saturating_sub(n - 1));
-        let label_w = menu.items.iter().map(|c| c.label.chars().count()).max().unwrap_or(0).min(l.grid.cols as usize - 4);
-        let more = menu.items.len() > n;
-        let rows = n + more as usize;
-        let w = (label_w + 2).max(14) as f32 * cw;
-        let h = rows as f32 * ch + 8.0 * s;
-        let rect = Rect::new(tx - cw, top - h - 4.0 * s, w, h);
-        let mut m = Painter::new(l.pane, l.cell, l.scale);
-        m.layer.quads.push(Quad::rounded(rect, t.bg.with_alpha(0.96), 6.0 * s));
-        m.layer.quads.push(Quad::rounded(rect.inset(-p.line), t.fg.with_alpha(0.12), 7.0 * s));
-        // (the border quad goes first so the fill covers its middle)
-        m.layer.quads.swap(0, 1);
-        for (k, item) in menu.items.iter().enumerate().skip(first).take(n) {
-            let y = rect.y + 4.0 * s + (k - first) as f32 * ch;
-            if menu.selected == Some(k) {
-                m.layer.quads.push(Quad::rounded(Rect::new(rect.x + 2.0 * s, y, rect.w - 4.0 * s, ch), t.accent.with_alpha(0.25), 4.0 * s));
-            }
-            let color = if item.is_dir { t.accent } else { t.fg };
-            m.text(rect.x + cw, y, &item.label, color, false, rect.x + rect.w - cw);
-        }
-        if more {
-            let y = rect.y + 4.0 * s + n as f32 * ch;
-            let label = format!("{} of {}", menu.selected.map_or(0, |i| i + 1), menu.items.len());
-            m.text(rect.x + cw, y, &label, t.dim, false, rect.x + rect.w);
-        }
-        frame.scene.layers.push(m.layer);
-    }
+    let content = Rect::new(pg.rect.x, h.y + h.h, pg.rect.w, (pg.rect.h - h.h).max(0.0));
+    let area = pane::PaneArea { clip: content, body: pg.body, grid: pg.grid, cell, scale: s };
+    let focus = pane::Focus { pane: focused, window: app.focused, blink_on: app.cursor_on() };
+    let mut out = pane::draw_pane(pane, &area, focus, t);
+    out.layers.insert(0, head);
+    out
 }
 
 #[cfg(test)]
@@ -628,20 +571,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_fits_whole_cells_inside_the_pane() {
+    fn pane_parts_fit_whole_cells() {
         let cell = CellMetrics { width: 16.0, height: 32.0 };
-        let l = layout(1960.0, 1240.0, 2.0, cell);
-        assert_eq!(l.pane.y, 60.0);
-        let inner_w = l.pane.w - 40.0;
-        assert_eq!(l.grid.cols, (inner_w / 16.0).floor() as u16);
-        assert!(l.body.y + l.grid.rows as f32 * 32.0 <= l.pane.y + l.pane.h);
+        let (header, body, buttons) = pane_parts(Rect::new(0.0, 72.0, 1000.0, 600.0), 2.0);
+        assert_eq!(header.h, 56.0);
+        assert_eq!(body.y, 72.0 + 56.0 + 20.0);
+        let g = grid_for(body, cell);
+        assert_eq!(g.cols, ((1000.0 - 40.0) / 16.0f32).floor() as u16);
+        assert!(body.y + g.rows as f32 * 32.0 <= 72.0 + 600.0);
+        assert!(buttons.iter().all(|(_, r)| r.x + r.w <= 1000.0));
     }
 
     #[test]
-    fn wrap_and_durations() {
-        assert_eq!(wrap("abcdef\nxy", 4), [(0, 4), (4, 6), (7, 9)]);
-        assert_eq!(fmt_duration(std::time::Duration::from_millis(12)), "12ms");
-        assert_eq!(fmt_duration(std::time::Duration::from_millis(1500)), "1.5s");
-        assert_eq!(fmt_duration(std::time::Duration::from_secs(125)), "2m 05s");
+    fn ellipsis_when_text_is_too_long() {
+        let m = CellMetrics { width: 10.0, height: 20.0 };
+        let mut l = Layer::default();
+        small_text(&mut l, m, 0.0, 0.0, "abcdefghij", Rgba::default(), 50.0);
+        let s: String = l.glyphs.iter().map(|g| g.ch).collect();
+        assert_eq!(s, "abcd…");
     }
 }

@@ -81,8 +81,7 @@ pub fn word_at(buf: &str, caret: usize) -> Word {
     let prev = before[..start].trim_end_matches([' ', '\t']);
     let command_position = prev.is_empty()
         || prev.ends_with(['|', ';', '&', '(', '\n'])
-        || prev.ends_with("sudo")
-            && prev[..prev.len() - 4].trim_end().is_empty();
+        || prev.ends_with("sudo") && prev[..prev.len() - 4].trim_end().is_empty();
     Word { start, end: caret, command_position }
 }
 

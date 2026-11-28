@@ -56,7 +56,8 @@ struct Pending {
 #[derive(Clone)]
 pub struct Listener {
     pending: Arc<Mutex<Pending>>,
-    palette: Arc<Palette>,
+    /// Swappable (theme changes recolour everything, including frozen output).
+    palette: Arc<Mutex<Arc<Palette>>>,
     size: Arc<Mutex<GridSize>>,
 }
 
@@ -67,7 +68,7 @@ impl EventListener for Listener {
             // Answers to queries (DA, DSR, OSC 10/11 colours, text area size) go back to the PTY.
             Event::PtyWrite(s) => p.replies.extend_from_slice(s.as_bytes()),
             Event::ColorRequest(index, format) => {
-                let c = self.palette.get(index);
+                let c = self.palette.lock().unwrap().get(index);
                 let rgb = alacritty_terminal::vte::ansi::Rgb { r: c.r, g: c.g, b: c.b };
                 p.replies.extend_from_slice(format(rgb).as_bytes());
             }
@@ -144,7 +145,11 @@ pub struct Modes {
 
 impl Emulator {
     pub fn new(size: GridSize, scrollback: usize, palette: Arc<Palette>) -> Self {
-        let listener = Listener { pending: Arc::default(), palette, size: Arc::new(Mutex::new(size)) };
+        let listener = Listener {
+            pending: Arc::default(),
+            palette: Arc::new(Mutex::new(palette)),
+            size: Arc::new(Mutex::new(size)),
+        };
         let config = Config { scrolling_history: scrollback, ..Config::default() };
         let term = Term::new(config, &size, listener.clone());
         Emulator { term, parser: ansi::Processor::new(), listener, scratch: String::new() }
@@ -210,7 +215,7 @@ impl Emulator {
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
         let colors = content.colors;
-        let palette = &self.listener.palette;
+        let palette = &*self.palette();
         for indexed in content.display_iter {
             let cell = indexed.cell;
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -265,8 +270,12 @@ impl Emulator {
         })
     }
 
-    pub fn palette(&self) -> &Palette {
-        &self.listener.palette
+    pub fn palette(&self) -> Arc<Palette> {
+        self.listener.palette.lock().unwrap().clone()
+    }
+
+    pub fn set_palette(&mut self, palette: Arc<Palette>) {
+        *self.listener.palette.lock().unwrap() = palette;
     }
 
     /// Change how many rows of history `Term` keeps.

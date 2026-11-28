@@ -1,5 +1,8 @@
-// tblocked Phase 0 shaders: background gradient, glass panels, solid quads, glyphs.
+// tblocked shaders: background gradient, Kawase blur, glass panels, solid quads, glyphs.
 // Colours are sRGB-encoded and blended as such (like most terminals).
+// Render targets hold premultiplied alpha: the background writes (colour × opacity,
+// opacity) over a transparent clear, and straight-alpha sources blended with
+// ALPHA_BLENDING over that stay premultiplied. With opacity 1 everything is opaque.
 
 struct Globals {
     screen: vec2<f32>,
@@ -8,11 +11,17 @@ struct Globals {
     c0: vec4<f32>,
     c1: vec4<f32>,
     c2: vec4<f32>,
+    px_scale: f32,  // physical pixels per target pixel (4 in the ¼-resolution blur pass)
+    opacity: f32,   // window opacity = the background's alpha inside `region`
+    region: vec4<f32>, // x0, y0, x1, y1 (physical px): opaque outside (title bar, rail)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+// The blurred backdrop (or a 1×1 stand-in when the frame has no blur).
+@group(1) @binding(0) var blurred: texture_2d<f32>;
+@group(1) @binding(1) var blur_samp: sampler;
 
 // ---------- background ----------
 
@@ -66,7 +75,37 @@ fn vs_bg(@builtin(vertex_index) i: u32) -> BgOut {
 
 @fragment
 fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(background(in.pos.xy), 1.0);
+    let px = in.pos.xy * g.px_scale;
+    let inside = all(px >= g.region.xy) && all(px < g.region.zw);
+    return vec4<f32>(background(px), select(1.0, g.opacity, inside));
+}
+
+// ---------- Kawase blur (¼ resolution, ping-pong) ----------
+
+struct BlurOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) offset: f32,
+};
+
+@vertex
+fn vs_blur(@builtin(vertex_index) i: u32, @location(0) params: vec4<f32>) -> BlurOut {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var o: BlurOut;
+    o.pos = vec4<f32>(xy, 0.0, 1.0);
+    o.offset = params.x;
+    return o;
+}
+
+@fragment
+fn fs_blur(in: BlurOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(blurred));
+    let uv = in.pos.xy / size;
+    let d = (in.offset) / size;
+    var c = textureSample(blurred, blur_samp, uv + vec2<f32>(d.x, d.y));
+    c += textureSample(blurred, blur_samp, uv + vec2<f32>(-d.x, d.y));
+    c += textureSample(blurred, blur_samp, uv + vec2<f32>(d.x, -d.y));
+    c += textureSample(blurred, blur_samp, uv + vec2<f32>(-d.x, -d.y));
+    return c * 0.25; // premultiplied: alpha averages too
 }
 
 // ---------- shared instanced-rect helpers ----------
@@ -85,7 +124,9 @@ fn to_clip(px: vec2<f32>) -> vec4<f32> {
 struct PanelIn {
     @location(0) rect: vec4<f32>,
     @location(1) tint: vec4<f32>,
-    @location(2) params: vec4<f32>, // radius, opacity, border alpha, border width
+    @location(2) params: vec4<f32>, // radius, opacity, border width, backdrop (0/1)
+    @location(3) border: vec4<f32>,
+    @location(4) extra: vec4<f32>,  // alpha
 };
 
 struct PanelOut {
@@ -94,6 +135,8 @@ struct PanelOut {
     @location(1) @interpolate(flat) half_size: vec2<f32>,
     @location(2) @interpolate(flat) tint: vec4<f32>,
     @location(3) @interpolate(flat) params: vec4<f32>,
+    @location(4) @interpolate(flat) border: vec4<f32>,
+    @location(5) @interpolate(flat) extra: vec4<f32>,
 };
 
 @vertex
@@ -106,6 +149,8 @@ fn vs_panel(@builtin(vertex_index) vi: u32, p: PanelIn) -> PanelOut {
     o.local = (c - 0.5) * p.rect.zw;
     o.tint = p.tint;
     o.params = p.params;
+    o.border = p.border;
+    o.extra = p.extra;
     return o;
 }
 
@@ -114,24 +159,56 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// Tint at `opacity` over whatever is behind, then the border ring over that, as one
+// straight-alpha colour for ALPHA_BLENDING. (Same result as mixing with the background
+// when the window is opaque, and lets the desktop through when it isn't.)
 @fragment
 fn fs_panel(in: PanelOut) -> @location(0) vec4<f32> {
-    let radius = in.params.x;
-    let opacity = in.params.y;
-    let border = in.params.z;
-    let bw = in.params.w;
-    let d = rounded_box(in.local, in.half_size, radius);
+    let d = rounded_box(in.local, in.half_size, in.params.x);
     let cover = clamp(0.5 - d, 0.0, 1.0);
     if (cover <= 0.0) {
         discard;
     }
-    // Phase 0 glass: tint over the (smooth) background evaluated at this pixel. Real
-    // blur of detailed content arrives with magnify (ARCHITECTURE §9.3 pass 5).
-    var col = mix(background(in.pos.xy), in.tint.rgb, opacity);
+    let o = in.params.y;
+    let ba = in.border.a * ring(d, cover, in.params.z);
+    let a = ba + o * (1.0 - ba);
+    let pre = in.border.rgb * ba + in.tint.rgb * o * (1.0 - ba);
+    return vec4<f32>(pre / max(a, 0.0001), a * cover * in.extra.x);
+}
+
+fn ring(d: f32, cover: f32, bw: f32) -> f32 {
     let inner = clamp(0.5 - (d + bw), 0.0, 1.0);
-    let ring = clamp(cover - inner, 0.0, 1.0) / max(cover, 0.0001);
-    col = mix(col, vec3<f32>(1.0), border * ring);
-    return vec4<f32>(col, cover);
+    return clamp(cover - inner, 0.0, 1.0) / max(cover, 0.0001);
+}
+
+// Backdrop panels replace what is under them with the blurred backdrop (premultiplied,
+// so a translucent window stays translucent there). Drawn in two steps: `fs_erase`
+// (blend: dst × (1 − src.a)) clears the covered area, `fs_backdrop` (blend: add) puts
+// the tinted backdrop in.
+@fragment
+fn fs_erase(in: PanelOut) -> @location(0) vec4<f32> {
+    let d = rounded_box(in.local, in.half_size, in.params.x);
+    let cover = clamp(0.5 - d, 0.0, 1.0);
+    if (cover <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, cover * in.extra.x);
+}
+
+@fragment
+fn fs_backdrop(in: PanelOut) -> @location(0) vec4<f32> {
+    let px = in.pos.xy * g.px_scale;
+    let behind = textureSample(blurred, blur_samp, px / g.screen);
+    let d = rounded_box(in.local, in.half_size, in.params.x);
+    let cover = clamp(0.5 - d, 0.0, 1.0);
+    if (cover <= 0.0) {
+        discard;
+    }
+    let o = in.params.y;
+    var pre = behind * (1.0 - o) + vec4<f32>(in.tint.rgb * o, o);
+    let ba = in.border.a * ring(d, cover, in.params.z);
+    pre = vec4<f32>(in.border.rgb * ba, ba) + pre * (1.0 - ba);
+    return pre * cover * in.extra.x;
 }
 
 // ---------- solid quads (optionally rounded) ----------

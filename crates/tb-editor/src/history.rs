@@ -79,7 +79,10 @@ impl History {
 
     /// Towards newer entries from position `from` (exclusive).
     pub fn newer(&self, from: usize, prefix: &str, skip: &str) -> Option<(usize, &str)> {
-        (0..from).rev().filter_map(|i| self.newest(i).map(|e| (i, e))).find(|(_, e)| e.starts_with(prefix) && *e != skip)
+        (0..from)
+            .rev()
+            .filter_map(|i| self.newest(i).map(|e| (i, e)))
+            .find(|(_, e)| e.starts_with(prefix) && *e != skip)
     }
 }
 

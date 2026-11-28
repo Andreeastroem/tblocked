@@ -63,19 +63,34 @@ pub struct Background {
     pub kind: BackgroundKind,
     pub colors: [Rgba; 3],
     pub angle_deg: f32,
+    /// Window opacity: below 1 the desktop and other apps show through the background
+    /// (and through everything drawn over it in proportion), inside
+    /// [`Scene::see_through`] only.
+    pub opacity: f32,
 }
 
-/// A glass pane: rounded rect, tinted over whatever background lies behind it.
+/// A glass pane: rounded rect, tinted over whatever lies behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub rect: Rect,
     pub radius: f32,
     pub tint: Rgba,
-    /// How much tint covers the background (0 = clear glass, 1 = solid tint).
+    /// How much tint covers what is behind (0 = clear glass, 1 = solid tint).
     pub opacity: f32,
-    /// Border alpha (white line), 0..1.
-    pub border: f32,
+    /// Border colour (alpha included); drawn inside the rect.
+    pub border: Rgba,
     pub border_width: f32,
+    /// See through to the blurred backdrop ([`Scene::blur`]) instead of the window
+    /// background. Only meaningful in layers at or above the blur point.
+    pub backdrop: bool,
+    /// Overall alpha of the panel (fades, e.g. the magnify backdrop).
+    pub alpha: f32,
+}
+
+impl Panel {
+    pub fn new(rect: Rect, radius: f32, tint: Rgba, opacity: f32) -> Panel {
+        Panel { rect, radius, tint, opacity, border: Rgba::default(), border_width: 0.0, backdrop: false, alpha: 1.0 }
+    }
 }
 
 /// A solid rectangle, optionally with rounded corners: cell backgrounds, cursor,
@@ -102,9 +117,16 @@ impl Quad {
 pub struct FontStyle {
     pub bold: bool,
     pub italic: bool,
+    /// The smaller chrome size (tab titles, headers, the rail, drawers).
+    pub small: bool,
 }
 
-/// One monospace glyph placed on a cell grid. The renderer resolves the font.
+impl FontStyle {
+    pub const SMALL: FontStyle = FontStyle { bold: false, italic: false, small: true };
+}
+
+/// One monospace glyph placed on a cell grid (or a chrome text cell when `style.small`).
+/// The renderer resolves the font.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellGlyph {
     /// Top-left corner of the cell.
@@ -115,10 +137,11 @@ pub struct CellGlyph {
     pub color: Rgba,
 }
 
-/// Content clipped to a rectangle, drawn in order: quads, then glyphs.
+/// Content clipped to a rectangle, drawn in order: panels, quads, then glyphs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layer {
     pub clip: Option<Rect>,
+    pub panels: Vec<Panel>,
     pub quads: Vec<Quad>,
     pub glyphs: Vec<CellGlyph>,
 }
@@ -131,9 +154,28 @@ pub struct CellMetrics {
     pub height: f32,
 }
 
+/// Blur what lies behind `layers[at..]`: the background plus `layers[..at]`, rendered at
+/// reduced resolution and blurred (ARCHITECTURE §9.3 passes 4-5). Panels with `backdrop`
+/// sample it. Costs a few small passes, only in frames that ask for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blur {
+    pub at: usize,
+    /// Radius in physical pixels.
+    pub radius: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub background: Background,
-    pub panels: Vec<Panel>,
+    /// Where the background takes [`Background::opacity`] (the pane area); outside it the
+    /// background is opaque, so the title bar and rail stay solid. `None` = everywhere.
+    pub see_through: Option<Rect>,
     pub layers: Vec<Layer>,
+    pub blur: Option<Blur>,
+}
+
+impl Scene {
+    pub fn new(background: Background) -> Scene {
+        Scene { background, see_through: None, layers: Vec::new(), blur: None }
+    }
 }

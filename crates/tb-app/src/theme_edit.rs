@@ -1,0 +1,155 @@
+//! The theme editor drawer (FEATURES §7, ⌘,): presets, background kind, colours and
+//! sliders. Edits apply live and are written to config.toml shortly after.
+
+use tb_config::theme::BgKind;
+use tb_config::{Color, ThemeConfig};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorField {
+    Bg(u8),
+    Tint,
+    Fg,
+    Accent,
+    Accent2,
+}
+
+impl ColorField {
+    pub fn get(self, t: &ThemeConfig) -> Color {
+        match self {
+            ColorField::Bg(i) => t.background.colors[i as usize % 3],
+            ColorField::Tint => t.pane.tint,
+            ColorField::Fg => t.foreground,
+            ColorField::Accent => t.accent,
+            ColorField::Accent2 => t.accent_secondary,
+        }
+    }
+
+    pub fn set(self, t: &mut ThemeConfig, c: Color) {
+        match self {
+            ColorField::Bg(i) => t.background.colors[i as usize % 3] = c,
+            ColorField::Tint => t.pane.tint = c,
+            ColorField::Fg => t.foreground = c,
+            ColorField::Accent => t.accent = c,
+            ColorField::Accent2 => t.accent_secondary = c,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SliderField {
+    Angle,
+    /// Window opacity (the background's alpha).
+    Window,
+    Opacity,
+    Blur,
+    Border,
+    Radius,
+    Ghost,
+}
+
+impl SliderField {
+    pub const ALL_PANE: [SliderField; 4] =
+        [SliderField::Opacity, SliderField::Blur, SliderField::Border, SliderField::Radius];
+
+    /// (min, max, step), as in the demo's theme drawer.
+    pub fn range(self) -> (f32, f32, f32) {
+        match self {
+            SliderField::Angle => (0.0, 360.0, 1.0),
+            SliderField::Window => (0.0, 1.0, 0.01),
+            SliderField::Opacity => (0.1, 1.0, 0.01),
+            SliderField::Blur => (0.0, 40.0, 1.0),
+            SliderField::Border => (0.0, 0.4, 0.01),
+            SliderField::Radius => (0.0, 20.0, 1.0),
+            SliderField::Ghost => (0.15, 0.9, 0.01),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SliderField::Angle => "angle",
+            SliderField::Window => "window",
+            SliderField::Opacity => "opacity",
+            SliderField::Blur => "blur",
+            SliderField::Border => "border",
+            SliderField::Radius => "radius",
+            SliderField::Ghost => "ghost",
+        }
+    }
+
+    pub fn get(self, t: &ThemeConfig) -> f32 {
+        match self {
+            SliderField::Angle => t.background.angle,
+            SliderField::Window => t.background.opacity,
+            SliderField::Opacity => t.pane.opacity,
+            SliderField::Blur => t.pane.blur,
+            SliderField::Border => t.pane.border,
+            SliderField::Radius => t.pane.radius,
+            SliderField::Ghost => t.suggestion_opacity,
+        }
+    }
+
+    pub fn set(self, t: &mut ThemeConfig, v: f32) {
+        let (lo, hi, step) = self.range();
+        let v = ((v.clamp(lo, hi) / step).round() * step).clamp(lo, hi);
+        match self {
+            SliderField::Angle => t.background.angle = v,
+            SliderField::Window => t.background.opacity = v,
+            SliderField::Opacity => t.pane.opacity = v,
+            SliderField::Blur => t.pane.blur = v,
+            SliderField::Border => t.pane.border = v,
+            SliderField::Radius => t.pane.radius = v,
+            SliderField::Ghost => t.suggestion_opacity = v,
+        }
+    }
+
+    /// The value as shown next to the slider.
+    pub fn display(self, t: &ThemeConfig) -> String {
+        let v = self.get(t);
+        match self {
+            SliderField::Angle => format!("{v:.0}°"),
+            SliderField::Window | SliderField::Opacity | SliderField::Border | SliderField::Ghost => {
+                format!("{:.0}%", v * 100.0)
+            }
+            SliderField::Blur | SliderField::Radius => format!("{v:.0}px"),
+        }
+    }
+
+    /// Set from a pointer position: `frac` 0..1 along the track.
+    pub fn set_frac(self, t: &mut ThemeConfig, frac: f32) {
+        let (lo, hi, _) = self.range();
+        self.set(t, lo + frac.clamp(0.0, 1.0) * (hi - lo));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ThemeHit {
+    Close,
+    Preset(usize),
+    Kind(BgKind),
+    Color(ColorField),
+    Slider(SliderField),
+}
+
+/// State of the open drawer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemeEditor {
+    /// A colour being typed as hex (the text without `#`).
+    pub editing: Option<(ColorField, String)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sliders_snap_and_clamp() {
+        let mut t = ThemeConfig::default();
+        SliderField::Opacity.set_frac(&mut t, 0.5);
+        assert!((t.pane.opacity - 0.55).abs() < 1e-4);
+        SliderField::Radius.set(&mut t, 99.0);
+        assert_eq!(t.pane.radius, 20.0);
+        assert_eq!(SliderField::Radius.display(&t), "20px");
+        ColorField::Bg(2).set(&mut t, Color([1, 2, 3]));
+        assert_eq!(t.background.colors[2], Color([1, 2, 3]));
+    }
+}

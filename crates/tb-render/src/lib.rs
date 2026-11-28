@@ -1,15 +1,21 @@
 //! The only crate that knows about wgpu (ARCHITECTURE §3.1, §9): turns a [`Scene`] into
 //! GPU work. Draws only when asked; there is no render loop here.
 //!
-//! Passes, in order: background gradient (in the shader, no cached texture), glass
-//! panels, then each layer's quads and glyphs under its clip rect.
+//! Passes, in order: background gradient (in the shader, no cached texture), then each
+//! layer's glass panels, quads and glyphs under its clip rect.
+//!
+//! When the scene asks for a blur ([`tb_scene::Blur`]), the background and the layers
+//! behind the blur point are first drawn again into a ¼-resolution texture and blurred
+//! with a few Kawase passes (ARCHITECTURE §9.3); `backdrop` panels sample that texture.
+//! The textures (about 1 MB at Retina window sizes) exist only once a blur was asked for.
 
 mod font;
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use tb_scene::{BackgroundKind, CellMetrics, Rgba, Scene};
+use tb_scene::{BackgroundKind, CellMetrics, Rect, Rgba, Scene};
 
 pub use font::Fonts;
 
@@ -22,6 +28,13 @@ struct Globals {
     c0: [f32; 4],
     c1: [f32; 4],
     c2: [f32; 4],
+    /// Physical pixels per target pixel (1, or 4 in the ¼-resolution blur pass).
+    px_scale: f32,
+    /// Window opacity (the background's alpha inside `region`).
+    opacity: f32,
+    _pad: [f32; 2],
+    /// x0, y0, x1, y1 in physical pixels: where `opacity` applies (opaque outside).
+    region: [f32; 4],
 }
 
 #[repr(C)]
@@ -29,7 +42,22 @@ struct Globals {
 struct PanelInstance {
     rect: [f32; 4],
     tint: [f32; 4],
+    /// radius, opacity, border width, backdrop (0/1)
     params: [f32; 4],
+    border: [f32; 4],
+    /// alpha, unused ×3
+    extra: [f32; 4],
+}
+
+/// Blur textures are this much smaller than the window, per side.
+const BLUR_DOWNSCALE: u32 = 4;
+const MAX_BLUR_PASSES: u32 = 6;
+
+struct BlurTargets {
+    size: (u32, u32),
+    views: [wgpu::TextureView; 2],
+    /// group(1) bind groups sampling texture 0 / 1.
+    groups: [wgpu::BindGroup; 2],
 }
 
 #[repr(C)]
@@ -86,6 +114,32 @@ impl GrowBuffer {
     }
 }
 
+fn blur_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("blur source"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+/// Scissor rect for `clip` in a target of `size`, `scale` target pixels per physical one.
+fn scissor(clip: Option<Rect>, (sw, sh): (u32, u32), scale: f32) -> Option<(u32, u32, u32, u32)> {
+    let Some(c) = clip else { return Some((0, 0, sw, sh)) };
+    let x = ((c.x * scale).floor().max(0.0) as u32).min(sw);
+    let y = ((c.y * scale).floor().max(0.0) as u32).min(sh);
+    let w = (((c.x + c.w) * scale).ceil().max(0.0) as u32).min(sw).saturating_sub(x);
+    let h = (((c.y + c.h) * scale).ceil().max(0.0) as u32).min(sh).saturating_sub(y);
+    (w > 0 && h > 0).then_some((x, y, w, h))
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -93,9 +147,23 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// Globals and bind group for the ¼-resolution pass.
+    globals_small: wgpu::Buffer,
+    bind_group_small: wgpu::BindGroup,
+    blur_layout: wgpu::BindGroupLayout,
+    blur_sampler: wgpu::Sampler,
+    /// group(1) when no blur texture is in use.
+    no_blur: wgpu::BindGroup,
+    blur: Option<BlurTargets>,
+    blur_pipe: wgpu::RenderPipeline,
+    blur_offsets: wgpu::Buffer,
     atlas_tex: wgpu::Texture,
     bg_pipe: wgpu::RenderPipeline,
     panel_pipe: wgpu::RenderPipeline,
+    erase_pipe: wgpu::RenderPipeline,
+    backdrop_pipe: wgpu::RenderPipeline,
+    /// The surface is configured opaque (window opacity 1).
+    opaque: bool,
     quad_pipe: wgpu::RenderPipeline,
     glyph_pipe: wgpu::RenderPipeline,
     panels: GrowBuffer,
@@ -223,26 +291,93 @@ impl Renderer {
             ],
         });
         let atlas_view = atlas_tex.create_view(&Default::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &layout,
+        let group0 = |label: &str, buf: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
+        };
+        let bind_group = group0("globals", &globals);
+        let globals_small = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals (blur pass)"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group_small = group0("globals (blur pass)", &globals_small);
+
+        // group(1): the blurred backdrop, sampled by backdrop panels and the blur passes.
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blur layout"),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
+        let blur_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blur sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let dummy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("no blur"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let no_blur = blur_group(&device, &blur_layout, &dummy.create_view(&Default::default()), &blur_sampler);
+        let blur_offsets = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blur offsets"),
+            size: (MAX_BLUR_PASSES as u64) * 16,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let offsets: Vec<[f32; 4]> = (0..MAX_BLUR_PASSES).map(|i| [i as f32 + 0.5, 0.0, 0.0, 0.0]).collect();
+        queue.write_buffer(&blur_offsets, 0, bytemuck::cast_slice(&offsets));
+
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tblocked shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shader.wgsl"))),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tblocked layout"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&blur_layout)],
             immediate_size: 0,
         });
 
-        let make = |label: &str, vs: &str, fs: &str, attrs: &[wgpu::VertexAttribute], stride: u64, strip: bool| {
+        let make_with = |label: &str,
+                         vs: &str,
+                         fs: &str,
+                         attrs: &[wgpu::VertexAttribute],
+                         stride: u64,
+                         strip: bool,
+                         blend: wgpu::BlendState| {
             let buffers = [Some(wgpu::VertexBufferLayout {
                 array_stride: stride,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -273,7 +408,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -281,15 +416,44 @@ impl Renderer {
                 cache: None,
             })
         };
-        let bg_pipe = make("background", "vs_bg", "fs_bg", &[], 0, false);
-        let panel_pipe = make(
-            "panels",
+        let make = |label: &str, vs: &str, fs: &str, attrs: &[wgpu::VertexAttribute], stride: u64, strip: bool| {
+            make_with(label, vs, fs, attrs, stride, strip, wgpu::BlendState::ALPHA_BLENDING)
+        };
+        let panel_attrs =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
+        let panel_stride = std::mem::size_of::<PanelInstance>() as u64;
+        // Backdrop panels: erase (dst × (1 − a)), then add the premultiplied backdrop.
+        let erase = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let erase_pipe = make_with(
+            "backdrop erase",
             "vs_panel",
-            "fs_panel",
-            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
-            std::mem::size_of::<PanelInstance>() as u64,
+            "fs_erase",
+            &panel_attrs,
+            panel_stride,
             true,
+            wgpu::BlendState { color: erase, alpha: erase },
         );
+        let backdrop_pipe = make_with(
+            "backdrop panels",
+            "vs_panel",
+            "fs_backdrop",
+            &panel_attrs,
+            panel_stride,
+            true,
+            wgpu::BlendState { color: add, alpha: add },
+        );
+        let bg_pipe = make("background", "vs_bg", "fs_bg", &[], 0, false);
+        let panel_pipe = make("panels", "vs_panel", "fs_panel", &panel_attrs, panel_stride, true);
+        let blur_pipe = make("blur", "vs_blur", "fs_blur", &wgpu::vertex_attr_array![0 => Float32x4], 16, false);
         let quad_pipe = make(
             "quads",
             "vs_quad",
@@ -317,10 +481,21 @@ impl Renderer {
             config,
             globals,
             bind_group,
+            globals_small,
+            bind_group_small,
+            blur_layout,
+            blur_sampler,
+            no_blur,
+            blur: None,
+            blur_pipe,
+            blur_offsets,
             atlas_tex,
             bg_pipe,
             panel_pipe,
+            erase_pipe,
+            backdrop_pipe,
             quad_pipe,
+            opaque: true,
             glyph_pipe,
             fonts,
             font_pt,
@@ -330,6 +505,45 @@ impl Renderer {
 
     pub fn cell_metrics(&self) -> CellMetrics {
         self.fonts.metrics
+    }
+
+    /// Cell size of the chrome font ([`tb_scene::FontStyle::small`]).
+    pub fn small_metrics(&self) -> CellMetrics {
+        self.fonts.small_metrics
+    }
+
+    /// Change the font size (config hot reload).
+    pub fn set_font_size(&mut self, pt: f32, scale: f32) -> Result<(), RenderError> {
+        self.font_pt = pt;
+        self.set_scale(scale)
+    }
+
+    /// The ¼-resolution blur targets for a window of `w`×`h`, created on first use.
+    fn blur_targets(&mut self, w: u32, h: u32) -> &BlurTargets {
+        let size = ((w / BLUR_DOWNSCALE).max(1), (h / BLUR_DOWNSCALE).max(1));
+        if self.blur.as_ref().is_none_or(|b| b.size != size) {
+            let make = || {
+                self.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("blur"),
+                        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.config.format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            let views = [make(), make()];
+            let groups = [
+                blur_group(&self.device, &self.blur_layout, &views[0], &self.blur_sampler),
+                blur_group(&self.device, &self.blur_layout, &views[1], &self.blur_sampler),
+            ];
+            self.blur = Some(BlurTargets { size, views, groups });
+        }
+        self.blur.as_ref().unwrap()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -345,6 +559,15 @@ impl Renderer {
     }
 
     pub fn render(&mut self, scene: &Scene) -> Result<(), RenderError> {
+        // A translucent window needs a non-opaque layer; keep it opaque otherwise so the
+        // compositor can skip blending what is behind the window.
+        let opaque = scene.background.opacity >= 1.0;
+        if opaque != self.opaque {
+            self.opaque = opaque;
+            self.config.alpha_mode =
+                if opaque { wgpu::CompositeAlphaMode::Opaque } else { wgpu::CompositeAlphaMode::PostMultiplied };
+            self.surface.configure(&self.device, &self.config);
+        }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -409,11 +632,10 @@ impl Renderer {
         for y in 0..h {
             let line = &data[(y * row) as usize..(y * row + w * 4) as usize];
             for px in line.as_chunks::<4>().0 {
-                if bgra {
-                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
-                } else {
-                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                }
+                // Premultiplied in the target; PNGs want straight alpha.
+                let (r, g, b, a) = if bgra { (px[2], px[1], px[0], px[3]) } else { (px[0], px[1], px[2], px[3]) };
+                let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+                out.extend_from_slice(&[un(r), un(g), un(b), a]);
             }
         }
         drop(data);
@@ -425,7 +647,7 @@ impl Renderer {
     fn draw(&mut self, scene: &Scene, view: &wgpu::TextureView, width: u32, height: u32) -> wgpu::CommandEncoder {
         // Globals.
         let bg = &scene.background;
-        let g = Globals {
+        let mut g = Globals {
             screen: [width as f32, height as f32],
             kind: match bg.kind {
                 BackgroundKind::Solid => 0,
@@ -436,38 +658,46 @@ impl Renderer {
             c0: rgba(bg.colors[0]),
             c1: rgba(bg.colors[1]),
             c2: rgba(bg.colors[2]),
+            px_scale: 1.0,
+            opacity: bg.opacity.clamp(0.0, 1.0),
+            _pad: [0.0; 2],
+            region: match scene.see_through {
+                Some(r) => [r.x, r.y, r.x + r.w, r.y + r.h],
+                None => [f32::MIN, f32::MIN, f32::MAX, f32::MAX],
+            },
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        g.px_scale = BLUR_DOWNSCALE as f32;
+        self.queue.write_buffer(&self.globals_small, 0, bytemuck::bytes_of(&g));
 
         // Instances. Glyph lookups may rasterize into the atlas, so do them before upload.
-        let panels: Vec<PanelInstance> = scene
-            .panels
-            .iter()
-            .map(|p| PanelInstance {
-                rect: [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
-                tint: rgba(p.tint),
-                params: [p.radius, p.opacity, p.border, p.border_width],
-            })
-            .collect();
+        let mut panels = Vec::new();
         let mut quads = Vec::new();
         let mut glyphs = Vec::new();
         let mut ranges = Vec::with_capacity(scene.layers.len());
-        let baseline = self.fonts.baseline;
         for layer in &scene.layers {
+            let p0 = panels.len() as u32;
             let q0 = quads.len() as u32;
             let g0 = glyphs.len() as u32;
-            quads.extend(
-                layer
-                    .quads
-                    .iter()
-                    .map(|q| QuadInstance {
-                        rect: [q.rect.x, q.rect.y, q.rect.w, q.rect.h],
-                        color: rgba(q.color),
-                        params: [q.radius, 0.0, 0.0, 0.0],
-                    }),
-            );
+            // Backdrop panels first (they replace what is under them), then plain ones.
+            let mut sorted: Vec<&tb_scene::Panel> = layer.panels.iter().collect();
+            sorted.sort_by_key(|p| !p.backdrop);
+            let pb = p0 + sorted.iter().filter(|p| p.backdrop).count() as u32;
+            panels.extend(sorted.into_iter().map(|p| PanelInstance {
+                rect: [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
+                tint: rgba(p.tint),
+                params: [p.radius, p.opacity, p.border_width, p.backdrop as u32 as f32],
+                border: rgba(p.border),
+                extra: [p.alpha, 0.0, 0.0, 0.0],
+            }));
+            quads.extend(layer.quads.iter().map(|q| QuadInstance {
+                rect: [q.rect.x, q.rect.y, q.rect.w, q.rect.h],
+                color: rgba(q.color),
+                params: [q.radius, 0.0, 0.0, 0.0],
+            }));
             for cg in &layer.glyphs {
                 if let Some(e) = self.fonts.glyph(cg.ch, cg.style) {
+                    let baseline = if cg.style.small { self.fonts.small_baseline } else { self.fonts.baseline };
                     glyphs.push(GlyphInstance {
                         rect: [cg.x + e.left, cg.y + baseline - e.top, e.width, e.height],
                         uv: e.uv,
@@ -475,7 +705,13 @@ impl Renderer {
                     });
                 }
             }
-            ranges.push((layer.clip, q0..quads.len() as u32, g0..glyphs.len() as u32));
+            ranges.push(LayerRanges {
+                clip: layer.clip,
+                backdrop: p0..pb,
+                panels: pb..panels.len() as u32,
+                quads: q0..quads.len() as u32,
+                glyphs: g0..glyphs.len() as u32,
+            });
         }
         if self.fonts.atlas.dirty {
             let size = self.fonts.atlas.size;
@@ -497,58 +733,108 @@ impl Renderer {
         self.glyphs.upload(&self.device, &self.queue, bytemuck::cast_slice(&glyphs));
 
         let mut enc = self.device.create_command_encoder(&Default::default());
+
+        // The blurred backdrop: background + layers[..at] at ¼ resolution, then Kawase.
+        let mut backdrop = None;
+        if let Some(blur) = scene.blur {
+            let at = blur.at.min(ranges.len());
+            self.blur_targets(width, height);
+            let t = self.blur.as_ref().unwrap();
+            let size = t.size;
+            let small = 1.0 / BLUR_DOWNSCALE as f32;
+            let passes = ((2.0 * blur.radius * small).sqrt().ceil() as u32).clamp(1, MAX_BLUR_PASSES);
+            {
+                let mut pass = begin(&mut enc, &t.views[0], "blur source");
+                pass.set_bind_group(0, &self.bind_group_small, &[]);
+                pass.set_bind_group(1, &self.no_blur, &[]);
+                pass.set_pipeline(&self.bg_pipe);
+                pass.draw(0..3, 0..1);
+                for r in &ranges[..at] {
+                    let Some((x, y, w, h)) = scissor(r.clip, size, small) else { continue };
+                    pass.set_scissor_rect(x, y, w, h);
+                    self.draw_layer(&mut pass, r);
+                }
+            }
+            let mut src = 0;
+            for i in 0..passes {
+                let dst = 1 - src;
+                let mut pass = begin(&mut enc, &t.views[dst], "blur");
+                pass.set_bind_group(0, &self.bind_group_small, &[]);
+                pass.set_bind_group(1, &t.groups[src], &[]);
+                pass.set_pipeline(&self.blur_pipe);
+                pass.set_vertex_buffer(0, self.blur_offsets.slice(..));
+                pass.draw(0..3, i..i + 1);
+                src = dst;
+            }
+            backdrop = Some(src);
+        }
+
         {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = begin(&mut enc, view, "frame");
             pass.set_bind_group(0, &self.bind_group, &[]);
+            let group1 = match (backdrop, &self.blur) {
+                (Some(i), Some(t)) => &t.groups[i],
+                _ => &self.no_blur,
+            };
+            pass.set_bind_group(1, group1, &[]);
             pass.set_pipeline(&self.bg_pipe);
             pass.draw(0..3, 0..1);
-            if !panels.is_empty() {
-                pass.set_pipeline(&self.panel_pipe);
-                pass.set_vertex_buffer(0, self.panels.buf.slice(..));
-                pass.draw(0..4, 0..panels.len() as u32);
-            }
-            let (sw, sh) = (width, height);
-            for (clip, qr, gr) in ranges {
-                match clip {
-                    Some(c) => {
-                        let x = (c.x.max(0.0) as u32).min(sw);
-                        let y = (c.y.max(0.0) as u32).min(sh);
-                        let w = ((c.x + c.w).max(0.0) as u32).min(sw).saturating_sub(x);
-                        let h = ((c.y + c.h).max(0.0) as u32).min(sh).saturating_sub(y);
-                        if w == 0 || h == 0 {
-                            continue;
-                        }
-                        pass.set_scissor_rect(x, y, w, h);
-                    }
-                    None => pass.set_scissor_rect(0, 0, sw, sh),
-                }
-                if !qr.is_empty() {
-                    pass.set_pipeline(&self.quad_pipe);
-                    pass.set_vertex_buffer(0, self.quads.buf.slice(..));
-                    pass.draw(0..4, qr);
-                }
-                if !gr.is_empty() {
-                    pass.set_pipeline(&self.glyph_pipe);
-                    pass.set_vertex_buffer(0, self.glyphs.buf.slice(..));
-                    pass.draw(0..4, gr);
-                }
+            for r in &ranges {
+                let Some((x, y, w, h)) = scissor(r.clip, (width, height), 1.0) else { continue };
+                pass.set_scissor_rect(x, y, w, h);
+                self.draw_layer(&mut pass, r);
             }
         }
         enc
     }
+
+    fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, r: &LayerRanges) {
+        if !r.backdrop.is_empty() {
+            pass.set_vertex_buffer(0, self.panels.buf.slice(..));
+            pass.set_pipeline(&self.erase_pipe);
+            pass.draw(0..4, r.backdrop.clone());
+            pass.set_pipeline(&self.backdrop_pipe);
+            pass.draw(0..4, r.backdrop.clone());
+        }
+        if !r.panels.is_empty() {
+            pass.set_pipeline(&self.panel_pipe);
+            pass.set_vertex_buffer(0, self.panels.buf.slice(..));
+            pass.draw(0..4, r.panels.clone());
+        }
+        if !r.quads.is_empty() {
+            pass.set_pipeline(&self.quad_pipe);
+            pass.set_vertex_buffer(0, self.quads.buf.slice(..));
+            pass.draw(0..4, r.quads.clone());
+        }
+        if !r.glyphs.is_empty() {
+            pass.set_pipeline(&self.glyph_pipe);
+            pass.set_vertex_buffer(0, self.glyphs.buf.slice(..));
+            pass.draw(0..4, r.glyphs.clone());
+        }
+    }
+}
+
+/// One scene layer's instance ranges.
+struct LayerRanges {
+    clip: Option<Rect>,
+    backdrop: Range<u32>,
+    panels: Range<u32>,
+    quads: Range<u32>,
+    glyphs: Range<u32>,
+}
+
+fn begin<'a>(enc: &'a mut wgpu::CommandEncoder, view: &'a wgpu::TextureView, label: &str) -> wgpu::RenderPass<'a> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
