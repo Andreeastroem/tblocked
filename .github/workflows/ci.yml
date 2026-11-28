@@ -10,6 +10,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  SHELL: /bin/zsh   # the app runs $SHELL; runners default to bash, which the zsh integration tests can't use
 
 jobs:
   test:

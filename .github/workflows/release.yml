@@ -6,6 +6,9 @@ on:
 permissions:
   contents: write
 
+env:
+  SHELL: /bin/zsh
+
 jobs:
   release:
     runs-on: macos-latest   # Apple Silicon, arm64 only
