@@ -183,6 +183,8 @@ pub struct TerminalPane {
     pub git_branch: Option<String>,
     /// The title set by the program (OSC 0/2).
     pub title: Option<String>,
+    /// The title was set by a layout (or the user): programs can't change it.
+    pub pinned_title: bool,
     pub exit_code: Option<i32>,
     /// A short message shown above the input (e.g. "incomplete command").
     pub notice: Option<(String, Instant)>,
@@ -289,6 +291,7 @@ impl TerminalPane {
             cwd: Some(cwd.to_path_buf()),
             git_branch: git_branch(cwd),
             title: None,
+            pinned_title: false,
             exit_code: None,
             notice: None,
             scroll: 0.0,
@@ -721,7 +724,9 @@ impl TerminalPane {
         let dirty = std::mem::take(&mut t.session.dirty);
         let marks = std::mem::take(&mut t.session.marks_changed);
         if let Some(title) = t.session.emu.take_title() {
-            self.title = title;
+            if !self.pinned_title {
+                self.title = title;
+            }
             out.redraw = true;
         }
         if marks {

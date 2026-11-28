@@ -6,7 +6,7 @@
 
 use tb_layout::PaneId;
 
-use crate::actions::Action;
+use crate::actions::{Action, Chord};
 use crate::field::{Edit, Field};
 use crate::input::{Key, Mods};
 use crate::keyhelp;
@@ -17,6 +17,12 @@ use crate::{App, Overlay};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     Run(Action),
+    /// Open layout `i` (`None`: the way its `open_in` says).
+    Layout { i: usize, how: Option<crate::layouts::OpenIn> },
+    DeleteLayout(String),
+    SetStartup(Option<String>),
+    UndoDelete,
+    SaveLayout(String),
     Tab(usize),
     Pane(PaneId),
     Preset(usize),
@@ -31,6 +37,10 @@ pub enum Then {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageKind {
+    LayoutReplace,
+    LayoutDelete,
+    LayoutStartup,
+    LayoutSave,
     Tabs,
     Panes,
     Widgets,
@@ -50,7 +60,7 @@ pub struct Item {
     pub then: Then,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stage {
     pub title: String,
     pub items: Vec<Item>,
@@ -58,6 +68,8 @@ pub struct Stage {
     pub inv: Option<u64>,
     /// Shown instead of the list while it is empty ("asking docker…", "no matches").
     pub note: Option<String>,
+    /// The filter field is a text input (a name to type), not a filter.
+    pub input: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,6 +156,24 @@ impl App {
         v.push(self.item("look", "Text size: reset", "font_reset"));
         v.push(self.item("help", "Keybindings", "keys"));
         v.push(self.item("help", "Quit", "quit"));
+        // Layouts.
+        for (i, l) in self.layouts.iter().enumerate() {
+            let key = l.key.as_deref().and_then(|k| Chord::parse(k).ok()).map(|c| keyhelp::label(&c)).unwrap_or_default();
+            v.push(Item { grp: "layouts".into(), src: "layouts".into(), label: format!("Layout: open {}", l.name), hint: l.desc.clone(), key, then: Then::Layout { i, how: None } });
+        }
+        let lay = |label: &str, then: Then| Item { grp: "layouts".into(), src: "layouts".into(), label: label.into(), hint: String::new(), key: String::new(), then };
+        if !self.layouts.is_empty() {
+            v.push(lay("Layout: open in this tab…", Then::Next(StageKind::LayoutReplace)));
+        }
+        v.push(lay("Layout: save current tab as layout…", Then::Next(StageKind::LayoutSave)));
+        if !self.layouts.is_empty() {
+            v.push(lay("Layout: delete…", Then::Next(StageKind::LayoutDelete)));
+            v.push(lay("Layout: set startup layout…", Then::Next(StageKind::LayoutStartup)));
+        }
+        if let Some(u) = &self.layout_undo {
+            v.push(lay(&format!("Layout: undo delete ({})", u.name), Then::UndoDelete));
+        }
+        v.push(Item { grp: "layouts".into(), src: "layouts".into(), label: "Layouts: show/hide drawer".into(), hint: String::new(), key: self.key_of("layouts_drawer"), then: Then::Run(Action::LayoutsDrawer) });
         // Plugins' own entries, one group per plugin (they start only when used).
         for pl in &self.palette_plugins {
             for e in &pl.manifest.palette {
@@ -160,12 +190,47 @@ impl App {
         v
     }
 
-    fn palette_stage(&self, kind: StageKind) -> Stage {
+    pub(crate) fn palette_stage(&self, kind: StageKind) -> Stage {
         let plain = |label: String, hint: String, then: Then| Item { grp: String::new(), src: "tblocked".into(), label, hint, key: String::new(), then };
+        let layout_items = |then: &dyn Fn(usize, &crate::layouts::LayoutDef) -> Then, current_startup: bool| -> Vec<Item> {
+            self.layouts
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let mut hint = l.desc.clone();
+                    if current_startup && self.config.general.startup_layout == l.name {
+                        hint = format!("{hint}{}★ startup", if hint.is_empty() { "" } else { " · " });
+                    }
+                    plain(l.name.clone(), hint, then(i, l))
+                })
+                .collect()
+        };
         match kind {
+            StageKind::LayoutReplace => Stage {
+                title: "Replace this tab with which layout?".into(),
+                items: layout_items(&|i, _| Then::Layout { i, how: Some(crate::layouts::OpenIn::ReplaceTab) }, false),
+                ..Default::default()
+            },
+            StageKind::LayoutDelete => Stage {
+                title: "Delete which layout? (the palette can undo it)".into(),
+                items: layout_items(&|_, l| Then::DeleteLayout(l.name.clone()), false),
+                ..Default::default()
+            },
+            StageKind::LayoutStartup => {
+                let mut items = vec![plain("nothing".into(), "a single terminal".into(), Then::SetStartup(None))];
+                items.extend(layout_items(&|_, l| Then::SetStartup(Some(l.name.clone())), true));
+                Stage { title: "Open which layout on launch (when there is no saved session)?".into(), items, ..Default::default() }
+            }
+            StageKind::LayoutSave => Stage {
+                title: "Save this tab as a layout: type a name".into(),
+                input: true,
+                note: Some("type a name, then ↩ (an existing name is replaced)".into()),
+                ..Default::default()
+            },
             StageKind::Tabs => Stage {
                 inv: None,
                 note: None,
+                input: false,
                 title: "Which tab?".into(),
                 items: (0..self.tabs.len())
                     .map(|i| plain(format!("{}  {}", i + 1, self.tab_title(i)), format!("{} panes", self.tabs[i].tree.leaves().len()), Then::Tab(i)))
@@ -174,6 +239,7 @@ impl App {
             StageKind::Panes => Stage {
                 inv: None,
                 note: None,
+                input: false,
                 title: "Which pane in this tab?".into(),
                 items: self
                     .tab()
@@ -202,11 +268,12 @@ impl App {
                 items.extend(self.plugin_widgets.iter().map(|p| {
                     plain(format!("{} {}", p.manifest.icon_glyph(), p.manifest.display_title()), "plugin".into(), Then::Widget(Source::Plugin(p.manifest.name.clone())))
                 }));
-                Stage { title: "Open which widget as a pane?".into(), items, inv: None, note: None }
+                Stage { title: "Open which widget as a pane?".into(), items, inv: None, note: None, input: false }
             }
             StageKind::Presets => Stage {
                 inv: None,
                 note: None,
+                input: false,
                 title: "Theme preset".into(),
                 items: tb_config::PRESETS
                     .iter()
@@ -220,6 +287,22 @@ impl App {
     /// The entries shown now: the current step's, ranked by the filter.
     pub fn palette_list(&self) -> Vec<Item> {
         let Some(Overlay::Palette(p)) = &self.overlay else { return Vec::new() };
+        if p.stage.as_ref().is_some_and(|s| s.input) {
+            let name = p.field.text().trim();
+            return if name.is_empty() {
+                Vec::new()
+            } else {
+                let exists = self.layouts.iter().any(|l| l.name == name);
+                vec![Item {
+                    grp: String::new(),
+                    src: "layouts".into(),
+                    label: format!("{} “{name}”", if exists { "Replace layout" } else { "Save as" }),
+                    hint: String::new(),
+                    key: String::new(),
+                    then: Then::SaveLayout(name.to_string()),
+                }]
+            };
+        }
         let src = match &p.stage {
             Some(s) => s.items.clone(),
             None => self.palette_root(),
@@ -258,7 +341,7 @@ impl App {
             if let Some(inv) = self.start_invocation(plugin, entry, true) {
                 let title = item.label.trim_end_matches('…').trim_end().to_string();
                 if let Some(Overlay::Palette(p)) = &mut self.overlay {
-                    p.stage = Some(Stage { title, items: Vec::new(), inv: Some(inv), note: Some(format!("asking {plugin}…")) });
+                    p.stage = Some(Stage { title, items: Vec::new(), inv: Some(inv), note: Some(format!("asking {plugin}…")), input: false });
                     p.field.set("");
                     p.sel = 0;
                 }
@@ -271,6 +354,21 @@ impl App {
         match item.then {
             Then::Run(a) => {
                 self.dispatch(a);
+            }
+            Then::Layout { i, how } => {
+                self.open_layout(i, how);
+            }
+            Then::DeleteLayout(n) => {
+                self.delete_layout(&n);
+            }
+            Then::SetStartup(n) => {
+                self.set_startup_layout(n.as_deref());
+            }
+            Then::UndoDelete => {
+                self.undo_delete_layout();
+            }
+            Then::SaveLayout(n) => {
+                self.save_tab_as_layout(&n);
             }
             Then::Tab(t) => self.active = t.min(self.tabs.len() - 1),
             Then::Pane(id) => self.focus(id),

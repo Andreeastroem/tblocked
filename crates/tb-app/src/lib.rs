@@ -12,6 +12,7 @@ pub mod input;
 pub mod invoke;
 pub mod manager;
 pub mod keyhelp;
+pub mod layouts;
 pub mod palette;
 pub mod keys;
 pub mod session;
@@ -116,6 +117,10 @@ pub enum Overlay {
     Keys,
     /// The command palette.
     Palette(palette::Palette),
+    /// The layouts drawer.
+    Layouts(layouts::LayoutsUi),
+    /// The `＋ ▾` menu.
+    TabMenu,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +170,9 @@ pub struct App {
     pub plugin_widgets: Vec<tb_plugin::manifest::Plugin>,
     /// Plugins with palette entries (any kind), for the palette.
     pub palette_plugins: Vec<tb_plugin::manifest::Plugin>,
+    /// Layout templates (from `[layouts.*]`), in name order.
+    pub layouts: Vec<layouts::LayoutDef>,
+    layout_undo: Option<layouts::LayoutDef>,
     invocations: Vec<invoke::Invocation>,
     inv_seq: u64,
     collector: tb_widgets::Collector,
@@ -318,6 +326,8 @@ impl App {
             plugin_widgets: Vec::new(),
             palette_plugins: Vec::new(),
             invocations: Vec::new(),
+            layouts: Vec::new(),
+            layout_undo: None,
             inv_seq: 0,
             collector: tb_widgets::Collector::new(),
             kind_due: HashMap::new(),
@@ -367,10 +377,18 @@ impl App {
         };
 
         app.rescan_plugins();
+        app.apply_layouts(true);
         if app.config.general.restore_session
             && let Some(file) = app.session_path.as_deref().and_then(session::load)
         {
             app.restore(&file);
+        }
+        if app.tabs.is_empty() && !app.config.general.startup_layout.is_empty() {
+            // No saved session (or restore is off): the startup layout, if there is one.
+            let name = app.config.general.startup_layout.clone();
+            if !app.open_layout_named(&name, Some(layouts::OpenIn::NewTab)) {
+                app.toast(format!("startup_layout \"{name}\": no such layout"), true);
+            }
         }
         if app.tabs.is_empty() {
             let home = app.home.clone();
@@ -724,6 +742,21 @@ impl App {
             }
             Action::Palette => return self.toggle_palette(),
             Action::PluginManager => self.open_manager(None),
+            Action::LayoutsDrawer => {
+                self.overlay = match &self.overlay {
+                    Some(Overlay::Layouts(_)) => None,
+                    _ => Some(Overlay::Layouts(layouts::LayoutsUi::default())),
+                };
+            }
+            Action::TabMenu => {
+                self.overlay = match &self.overlay {
+                    Some(Overlay::TabMenu) => None,
+                    _ => Some(Overlay::TabMenu),
+                };
+            }
+            Action::Layout(n) => {
+                self.open_layout(n as usize, None);
+            }
             Action::Keys => {
                 self.overlay = match &self.overlay {
                     Some(Overlay::Keys) => None,
@@ -1131,6 +1164,9 @@ impl App {
         if let Some(r) = self.palette_key(&key, text.as_deref(), &mods) {
             return r;
         }
+        if let Some(r) = self.layouts_key(&key, &mods) {
+            return r;
+        }
         if let Some(r) = self.drawer_key(&key, &mods) {
             return r;
         }
@@ -1348,6 +1384,12 @@ impl App {
                 self.overlay = None;
                 true
             }
+            Hit::Layouts(h) => self.layouts_hit(h),
+            Hit::Menu(h) => self.menu_hit(h),
+            Hit::MenuBackdrop => {
+                self.overlay = None;
+                true
+            }
             Hit::Drawer | Hit::Keys | Hit::PalPanel => true,
             Hit::KeysBackdrop => {
                 self.overlay = None;
@@ -1480,11 +1522,6 @@ impl App {
                 for w in warnings {
                     self.toast(format!("config.toml: {w}"), false);
                 }
-                let (keymap, kw) = Keymap::new(&c.keys);
-                for w in kw {
-                    self.toast(format!("config.toml: {w}"), false);
-                }
-                self.keymap = keymap;
                 self.set_theme(c.theme.clone(), false);
                 if c.limits != self.config.limits {
                     let l = limits_of(&c);
@@ -1496,6 +1533,7 @@ impl App {
                     self.config_changed = true;
                 }
                 self.config = c;
+                self.apply_layouts(true);
                 log::info!("config reloaded");
             }
             Err(e) => self.toast(format!("config.toml not reloaded (previous config stays): {e}"), true),

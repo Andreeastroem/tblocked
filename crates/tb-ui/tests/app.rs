@@ -679,3 +679,113 @@ fn the_plugin_manager_lists_plugins_shows_their_traffic_and_can_disable_them() {
     assert!(!p.join(".disabled").exists());
     assert_eq!(a.plugin_widgets.len(), 1);
 }
+
+const LAYOUT_CFG: &str = r#"
+[general]
+startup_layout = ""
+
+[layouts.dev]
+desc = "shell + cpu"
+key = "cmd+alt+7"
+split = "row"
+sizes = [2, 1]
+panes = [{ type = "terminal", title = "build", run = "echo from-layout" }, { split = "col", sizes = [1, 1], panes = [{ type = "widget", widget = "cpu" }, { type = "widget", widget = "clock" }] }]
+"#;
+
+#[test]
+fn layouts_open_in_a_new_tab_or_in_place_and_run_their_commands() {
+    let dir = tmp("layouts-open");
+    let cfg = dir.join("config.toml");
+    std::fs::write(&cfg, LAYOUT_CFG).unwrap();
+    let mut a = app(Some(&cfg), None);
+    assert_eq!(a.layouts.len(), 1);
+    assert_eq!(a.tabs.len(), 1);
+    // Its own hotkey opens it as a new tab: a terminal (pinned title, runs a command) + 2 widgets.
+    key(&mut a, Key::Char("7".into()), Mods { cmd: true, alt_left: true, ..Mods::default() });
+    assert_eq!(a.tabs.len(), 2);
+    assert_eq!(a.active, 1);
+    assert_eq!(a.tab().tree.leaves().len(), 3);
+    assert_eq!(a.widgets.len(), 2);
+    let term = a.tab().tree.leaves().into_iter().find(|id| a.panes.contains_key(id)).unwrap();
+    assert_eq!(a.panes[&term].title.as_deref(), Some("build"));
+    assert!(a.panes[&term].pinned_title);
+    wait(&mut a, "the layout's command ran", |a| {
+        a.panes[&term].term().session.blocks.iter().any(|b| b.command == "echo from-layout" && !b.live)
+    });
+    // Replace this tab: the old panes (and their shells) go.
+    let before = a.panes.len();
+    a.open_layout(0, Some(tb_app::layouts::OpenIn::ReplaceTab));
+    assert_eq!(a.tabs.len(), 2);
+    assert_eq!(a.panes.len(), before, "one shell out, one in");
+    assert_eq!(a.widgets.len(), 2);
+}
+
+#[test]
+fn layouts_can_be_saved_deleted_undone_and_set_as_startup() {
+    let dir = tmp("layouts-save");
+    let cfg = dir.join("config.toml");
+    std::fs::write(&cfg, "# my config\n[general]\nfont_size = 14\n").unwrap();
+    let mut a = app(Some(&cfg), None);
+    a.dispatch(Action::Widget(tb_widgets::Kind::Clock));
+    relayout(&mut a);
+    // Save this tab through the palette's name step.
+    key(&mut a, Key::Char("p".into()), Mods { cmd: true, shift: true, ..Mods::default() });
+    palette_type(&mut a, "save current");
+    key(&mut a, Key::Enter, Mods::default());
+    palette_type(&mut a, "mine");
+    assert_eq!(a.palette_list()[0].label, "Save as “mine”");
+    key(&mut a, Key::Enter, Mods::default());
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(text.contains("# my config") && text.contains("font_size = 14"), "{text}");
+    assert!(text.contains("[layouts.mine]"), "{text}");
+    assert_eq!(a.layouts.len(), 1);
+    assert_eq!(tb_app::layouts::summary(&a.layouts[0].root), "2 panes: shell, clock");
+    // Startup, then delete (which resets startup), then undo.
+    a.set_startup_layout(Some("mine"));
+    assert!(std::fs::read_to_string(&cfg).unwrap().contains("startup_layout = \"mine\""));
+    a.delete_layout("mine");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(!text.contains("[layouts.mine]") && !text.contains("startup_layout = \"mine\""), "{text}");
+    assert!(a.layouts.is_empty());
+    assert!(a.undo_delete_layout());
+    assert_eq!(a.layouts.len(), 1);
+    assert!(std::fs::read_to_string(&cfg).unwrap().contains("[layouts.mine]"));
+}
+
+#[test]
+fn the_startup_layout_opens_when_there_is_no_saved_session() {
+    let dir = tmp("layouts-startup");
+    let cfg = dir.join("config.toml");
+    std::fs::write(&cfg, format!("{}\n", LAYOUT_CFG.replace("startup_layout = \"\"", "startup_layout = \"dev\""))).unwrap();
+    let a = app(Some(&cfg), None);
+    assert_eq!(a.tabs.len(), 1);
+    assert_eq!(a.tab().tree.leaves().len(), 3, "the layout, not a single terminal");
+}
+
+#[test]
+fn the_plus_menu_opens_and_deletes_layouts() {
+    let dir = tmp("layouts-menu");
+    let cfg = dir.join("config.toml");
+    std::fs::write(&cfg, LAYOUT_CFG).unwrap();
+    let mut a = app(Some(&cfg), None);
+    let click = |a: &mut App, want: tb_app::Hit| {
+        let r = a.geometry.hits.iter().rev().find(|(_, h)| *h == want).map(|(r, _)| *r).expect("hit region exists");
+        a.pointer_moved((r.x + r.w / 2.0, r.y + r.h / 2.0), Mods::default());
+        a.pointer_down(MouseButton::Left, Mods::default());
+        a.pointer_up(MouseButton::Left, Mods::default());
+        relayout(a);
+    };
+    // ▾ opens the menu; a layout opens in a new tab and closes the menu.
+    click(&mut a, tb_app::Hit::Action(Action::TabMenu));
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::TabMenu)));
+    click(&mut a, tb_app::Hit::Menu(tb_app::geom::MenuHit::Layout(0)));
+    assert!(a.overlay.is_none());
+    assert_eq!(a.tabs.len(), 2);
+    // ✕ deletes it and the menu stays open; Esc closes.
+    click(&mut a, tb_app::Hit::Action(Action::TabMenu));
+    click(&mut a, tb_app::Hit::Menu(tb_app::geom::MenuHit::Delete(0)));
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::TabMenu)));
+    assert!(a.layouts.is_empty());
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(a.overlay.is_none());
+}

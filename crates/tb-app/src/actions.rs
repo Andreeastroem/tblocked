@@ -19,6 +19,12 @@ pub enum Action {
     Palette,
     /// The plugin manager pane.
     PluginManager,
+    /// Open layout `n` (an index into the sorted `[layouts]`), from its own hotkey.
+    Layout(u16),
+    /// The layouts drawer.
+    LayoutsDrawer,
+    /// The `＋ ▾` menu.
+    TabMenu,
     /// ⌘= / ⌘− / ⌘0: text size.
     FontBigger,
     FontSmaller,
@@ -65,6 +71,9 @@ impl Action {
             Action::Keys => "keys".into(),
             Action::Palette => "palette".into(),
             Action::PluginManager => "plugin_manager".into(),
+            Action::Layout(n) => format!("layout_{n}"),
+            Action::LayoutsDrawer => "layouts_drawer".into(),
+            Action::TabMenu => "tab_menu".into(),
             Action::FontBigger => "font_bigger".into(),
             Action::FontSmaller => "font_smaller".into(),
             Action::FontReset => "font_reset".into(),
@@ -110,6 +119,9 @@ impl Action {
         if let Some(k) = name.strip_prefix("widget_").and_then(tb_widgets::Kind::from_name) {
             return Some(Action::Widget(k));
         }
+        if let Some(n) = name.strip_prefix("layout_").and_then(|n| n.parse().ok()) {
+            return Some(Action::Layout(n));
+        }
         if let Some(n) = name.strip_prefix("plugin_widget_").and_then(|n| n.parse().ok()) {
             return Some(Action::PluginWidget(n));
         }
@@ -122,6 +134,8 @@ impl Action {
             "keys" => Action::Keys,
             "palette" => Action::Palette,
             "plugin_manager" => Action::PluginManager,
+            "layouts_drawer" => Action::LayoutsDrawer,
+            "tab_menu" => Action::TabMenu,
             "font_bigger" => Action::FontBigger,
             "font_smaller" => Action::FontSmaller,
             "font_reset" => Action::FontReset,

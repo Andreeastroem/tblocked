@@ -13,7 +13,9 @@ mod list;
 mod paint;
 mod pane;
 mod keys;
+mod layouts;
 mod manager;
+mod menu;
 mod palette;
 mod viewdraw;
 
@@ -179,8 +181,11 @@ fn rail_top(app: &App) -> Vec<(Action, String, String)> {
 const COLLAPSE_BELOW: f32 = 6.0;
 /// Extra space (points) above the first plugin button, where the divider is drawn.
 const RAIL_DIVIDER: f32 = 10.0;
-const RAIL_BOTTOM: &[(Action, &str, &str)] =
-    &[(Action::PluginManager, "⬡", "manage"), (Action::Keys, "?", "keys"), (Action::ThemeDrawer, "◐", "theme")];
+const RAIL_BOTTOM: &[(Action, &str, &str)] = &[
+    (Action::LayoutsDrawer, "▦", "layout"),
+    (Action::PluginManager, "⬡", "manage"), (Action::Keys, "?", "keys"),
+    (Action::ThemeDrawer, "◐", "theme"),
+];
 
 fn grid_for(body: Rect, cell: CellMetrics) -> GridSize {
     let cols = ((body.w / cell.width).floor() as u16).max(4);
@@ -237,6 +242,8 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
     let pb = (30.0 * s).round();
     g.new_tab = Rect::new(x + (4.0 * s).round(), ((titlebar.h - pb) / 2.0).round(), pb, pb);
     g.hits.push((g.new_tab, Hit::Action(Action::NewTab)));
+    g.tab_menu = Rect::new(g.new_tab.x + g.new_tab.w + (2.0 * s).round(), g.new_tab.y, (22.0 * s).round(), g.new_tab.h);
+    g.hits.push((g.tab_menu, Hit::Action(Action::TabMenu)));
 
     // Rail.
     let main = Rect::new(0.0, titlebar.h, w.width, (w.height - titlebar.h).max(0.0));
@@ -368,6 +375,22 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             }
         }
         g.drawer = Some(r);
+    }
+    if let Some(Overlay::Layouts(_)) = &app.overlay {
+        let m = (WORKSPACE_PAD * s).round();
+        let dw = (DRAWER_W * s).round().min(g.workspace.w - 2.0 * m);
+        let r = Rect::new(g.workspace.x + g.workspace.w - dw - m, g.workspace.y + m, dw, g.workspace.h - 2.0 * m);
+        g.hits.push((r, Hit::Drawer));
+        for c in layouts::controls(app, r, w) {
+            if let Some(h) = c.hit {
+                g.hits.push((c.rect, Hit::Layouts(h)));
+            }
+        }
+        g.drawer = Some(r);
+    }
+    if let Some(Overlay::TabMenu) = &app.overlay {
+        let l = menu::layout(app, g.tab_menu, w);
+        menu::hits(&l, window, &mut g.hits);
     }
     if let Some(Overlay::Keys) = &app.overlay {
         let l = keys::layout(app, g.workspace, w);
@@ -527,6 +550,11 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
     }
     let nx = nt.x + ((nt.w - cell.width) / 2.0).round();
     big_text(&mut chrome, cell, nx, nt.y + ((nt.h - cell.height) / 2.0).round(), "+", t.dim);
+    let tm = g.tab_menu;
+    if hover(tm) || matches!(app.overlay, Some(Overlay::TabMenu)) {
+        chrome.quads.push(Quad::rounded(tm, t.hover, 6.0 * s));
+    }
+    small_text(&mut chrome, small, tm.x + ((tm.w - small.width) / 2.0).round(), tm.y + ((tm.h - small.height) / 2.0).round(), "▾", t.dim, tm.w);
 
     // ---- rail ----
     if let Some(rail) = g.rail {
@@ -641,6 +669,24 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
             scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
         }
         scene.layers.extend(drawer::draw(app, ed, r, &t, cell, small, s));
+    }
+
+    // ---- the ＋ ▾ menu ----
+    if let Some(Overlay::TabMenu) = &app.overlay {
+        let win = Window { width: g.window.w, height: g.window.h, scale: s, cell, small };
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        let l = menu::layout(app, g.tab_menu, &win);
+        scene.layers.extend(menu::draw(app, &l, &t, &win));
+    }
+
+    // ---- layouts drawer ----
+    if let (Some(Overlay::Layouts(_)), Some(r)) = (&app.overlay, g.drawer) {
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        scene.layers.extend(layouts::draw(app, r, &t, small, cell, s));
     }
 
     // ---- command palette ----

@@ -243,6 +243,50 @@ pub fn write_theme(path: &Path, theme: &ThemeConfig) -> io::Result<()> {
     write_atomic(path, out.as_bytes())
 }
 
+/// `text` with `[layouts.<name>]` set to `table` (a TOML table: split tree plus desc, cwd,
+/// open_in, key). The rest of the file, comments included, is untouched.
+pub fn with_layout(text: &str, name: &str, table: &toml::Table) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let body = toml::to_string(table).map_err(|e| e.to_string())?;
+    let parsed: DocumentMut = body.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let root = doc.as_table_mut();
+    if !root.get("layouts").is_some_and(|i| i.is_table()) {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        root.insert("layouts", Item::Table(t));
+    }
+    let layouts = root["layouts"].as_table_mut().unwrap();
+    layouts.insert(name, Item::Table(parsed.as_table().clone()));
+    Ok(doc.to_string())
+}
+
+/// `text` without `[layouts.<name>]`; `general.startup_layout` is cleared if it named it.
+pub fn without_layout(text: &str, name: &str) -> Result<String, String> {
+    use toml_edit::DocumentMut;
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    if let Some(l) = doc.get_mut("layouts").and_then(|i| i.as_table_mut()) {
+        l.remove(name);
+    }
+    let startup_is_it = doc.get("general").and_then(|g| g.get("startup_layout")).and_then(|v| v.as_str()) == Some(name);
+    if startup_is_it {
+        doc["general"]["startup_layout"] = toml_edit::value("");
+    }
+    Ok(doc.to_string())
+}
+
+/// `text` with `general.startup_layout` set (`""` = a single terminal).
+pub fn with_startup_layout(text: &str, name: &str) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let root = doc.as_table_mut();
+    if !root.get("general").is_some_and(|i| i.is_table()) {
+        root.insert("general", Item::Table(Table::new()));
+    }
+    root["general"]["startup_layout"] = toml_edit::value(name);
+    Ok(doc.to_string())
+}
+
 /// `text` with `general.font_size` set (the rest, comments included, untouched).
 pub fn with_font_size(text: &str, pt: f32) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table};

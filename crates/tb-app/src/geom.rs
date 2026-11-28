@@ -103,6 +103,11 @@ pub enum Hit {
     /// The dimmed area around a magnified pane.
     MagnifyBackdrop,
     Theme(ThemeHit),
+    /// A control of the layouts drawer.
+    Layouts(crate::layouts::LayoutsHit),
+    /// An item of the `＋ ▾` menu, and outside it (closes it).
+    Menu(MenuHit),
+    MenuBackdrop,
     /// Inside a drawer, on nothing in particular.
     Drawer,
     /// A clickable thing in a widget or plugin pane: a button id, or `action#row`.
@@ -126,6 +131,17 @@ pub enum Hit {
     Pal(usize),
     PalPanel,
     PalBackdrop,
+}
+
+/// An item of the `＋ ▾` menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuHit {
+    /// Open layout `i` in a new tab.
+    Layout(usize),
+    /// Delete layout `i` (the menu stays open).
+    Delete(usize),
+    Save,
+    Drawer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +201,8 @@ pub struct Geometry {
     /// (tab rect, close button rect)
     pub tabs: Vec<(Rect, Rect)>,
     pub new_tab: Rect,
+    /// The `▾` beside `＋`: the layouts menu.
+    pub tab_menu: Rect,
     pub rail: Option<Rect>,
     pub workspace: Rect,
     /// Panes of the active tab, tree order.
