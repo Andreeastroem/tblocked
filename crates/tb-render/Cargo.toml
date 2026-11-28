@@ -1,0 +1,13 @@
+[package]
+name = "tb-render"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+tb-scene.workspace = true
+wgpu.workspace = true
+swash.workspace = true
+bytemuck.workspace = true
+memmap2.workspace = true
+pollster.workspace = true

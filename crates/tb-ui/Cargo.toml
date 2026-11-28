@@ -1,0 +1,11 @@
+[package]
+name = "tb-ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+tb-app.workspace = true
+tb-scene.workspace = true
+tb-term.workspace = true
+alacritty_terminal.workspace = true

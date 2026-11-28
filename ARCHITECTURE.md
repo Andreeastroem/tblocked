@@ -67,6 +67,8 @@ tblocked/
   crates/
     tb-platform/  macOS seam: PTY open/spawn (rustix), vibrancy (objc2-app-kit), open URL,
                   process info (libproc), key-name mapping. Linux impl later.
+    tb-io/        the IO thread: one kqueue loop (polling) for PTYs and plugin pipes,
+                  queued writes. Sources are trait objects owned by their crates.
     tb-term/      OSC splitter, Term wrapper, block model, BlockStore (frozen lines),
                   wrap/height index, search engine, decoration matching.        [pure]
     tb-shell/     zsh integration scripts (include_str!), ZDOTDIR materialization,
@@ -491,6 +493,35 @@ These go into the baseline, and they are 🟡 proposals until the Phase 0 number
 - **Every phase ends by re-running the scenarios** and comparing against the Phase 0 baseline. A regression of more than 10% needs an explanation.
 
 ---
+
+### 15.3 Phase 0 baseline (measured 2026-11-28)
+Release build, Apple M4, macOS 27.0.1, one 980×620 pt window on a Retina display, one zsh pane. The raw table is in `bench/results.md`.
+
+| scenario | measured | target (§15.1) |
+|---|---|---|
+| idle footprint | **135 MB** (79 MB of it "owned graphics", 29 MB swapchain) | ≤ 80 MB ✗ |
+| idle CPU, cursor blinking | 0.4% | < 0.3% ≈ |
+| idle CPU, blink stopped | 0.0% | 0.0% ✓ |
+| our event-loop wakeups once settled | **0/s** (the ~0.7/s that `top` reports come from AppKit/Metal system threads) | ~0 ✓ |
+| threads | 6–7 (main, tb-io, NSEventThread, Metal/dispatch workers) | ~4 of ours ✓ |
+| `cat` of 100 MB | 1.3 s including startup, peak 177 MB | responsive, bounded ✓ |
+| `seq 1..1,000,000` | 1.3 s, peak 176 MB (10k-line scrollback) | bounded ✓ |
+| binary | 7.0 MB, 146 crates in the dependency tree | — |
+
+**Finding: about 78 MB of fixed graphics memory comes from wgpu's presentation path.**
+- It is fixed: the same at ¼ and at 2× the window area, after 15 frames or after 430 frames.
+- It appears only when frames are presented to the window. Creating the device and pipelines costs 19 MB in total. Twenty offscreen submits cost about 2 MB.
+- It does not depend on present mode (Fifo or Immediate), colour space (sRGB or Display P3), memory hints, or what is drawn (the background alone costs the same).
+- A minimal native Metal app (Swift, MTKView, same window size, 15 frames) uses **45 MB in total**, with 1.7 MB of graphics memory.
+- So this cost is in wgpu's Metal surface path, not in Metal itself or in our scene. The cause is not yet identified.
+
+✅ **Decision (2026-11-28): accept about 135 MB for now** (option 3) and revisit later. Options considered:
+1. Keep wgpu and investigate further: find the cause in wgpu-hal's Metal surface code and fix it upstream or work around it.
+2. Write a thin direct-Metal `tb-render` for macOS. §3.1 keeps this to one crate; the shaders would be ported from WGSL to MSL. The expected footprint is about 55–60 MB.
+3. Accept about 135 MB for now and revisit later.
+
+Smaller wins that are available now:
+- `desired_maximum_frame_latency = 1` (2 swapchain images instead of 3) saves about 10 MB at this window size, at the risk of occasional stutter while output streams.
 
 ## 16. Phasing
 ✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.

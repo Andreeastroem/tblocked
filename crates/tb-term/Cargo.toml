@@ -1,0 +1,9 @@
+[package]
+name = "tb-term"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+alacritty_terminal.workspace = true
+log.workspace = true
