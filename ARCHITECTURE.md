@@ -676,3 +676,11 @@ Baseline for comparison: 131–135 MB idle. The 0.4% is the cursor blink (it sto
 - Decorations (slice 8): rules are compiled once per plugin scan into `PaneUi.decorations` (an `Arc` shared by all panes); `links_in` in `tb-ui/src/list.rs` adds their spans, and `TerminalPane::update_decoration_counts` fills `PaneUi.deco_counts` once per finished block, which `draw_header` shows.
 - ⌘F in widget panes (slice 9): `WidgetPane.find` holds the query; `tb-ui/src/widgetfind.rs` lays out the bar above the view; `viewdraw` takes a matcher, highlights matching text runs and returns their offsets (`ViewOut.finds`, copied to `PaneGeom.finds`), which the app uses to scroll to the current match at the next layout.
 
+### 15.7 addendum: end of Phase 4 (2026-11-28)
+Not re-run: the window-level numbers (idle footprint, CPU and wakeups with widgets, a plugin, the manager). `scripts/measure.sh all` hung in its first scenario: with the screen locked or the window occluded the app's timers don't fire, so `--exit-after 75` never ended (the process was still there after 20 minutes). Run it with the screen unlocked and the window visible. `measure.sh` gained two scenarios for that run: `plugin` (a python widget that renders once a second, visible vs hidden tab, app CPU plus the plugin's process and its RSS) and `manager` (the manager pane visible, refreshing once a second); both are untested.
+
+What was measured without a window:
+- Search over a full pane (16 MB, 207k lines): 12.1 ms lazy, 1.8 ms for a literal; unchanged from Phase 3.
+- A python widget plugin (`tblocked plugin check`, 4 s soak): peak 15 MB RSS, 1.2 renders/s.
+- Costs added in this phase that run only on events: chips (a short process at a prompt in a new directory, at most every 10 s per directory, active tab only), decoration counts (once per finished block, ≤ 50,000 lines), palette invocations and block actions (a process per use, stopped after ≤ 10 s). Nothing added runs on a timer while idle, apart from the manager pane's 1 s refresh while it is visible and the existing visible-widget sampling.
+

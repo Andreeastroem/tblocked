@@ -3,7 +3,7 @@
 # markdown table, and appends it to bench/results.md with the git hash.
 #
 #   scripts/measure.sh            all scenarios (~3 min)
-#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify | widgets
+#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify | widgets | plugin | manager
 #
 # Notes:
 # - A tblocked window opens during each scenario. Leave it alone while it runs: typing
@@ -109,14 +109,70 @@ widgets() {
   ROWS+=("| same 5 widgets in a hidden tab | | $cpu_off% | $wk_off/s | |")
 }
 
+# A python widget plugin that renders once a second: visible, then in a hidden tab
+# (SIGSTOP). CPU is tblocked plus the plugin's process; RSS is the plugin's alone.
+plugin() {
+  local P="$TMP/plugins/tick"
+  mkdir -p "$P"
+  cat >"$P/plugin.toml" <<'T'
+name = "tick"
+version = "0.1.0"
+kind = "widget"
+command = ["python3", "main.py"]
+protocol = 1
+T
+  cat >"$P/main.py" <<'T'
+import json, sys, time, threading
+def send(m): print(json.dumps(m), flush=True)
+sys.stdin.readline()
+send({"type": "hello", "protocol": 1})
+def loop():
+    while True:
+        send({"type": "render", "view": {"type": "stat", "label": "time", "value": time.strftime("%H:%M:%S")}})
+        time.sleep(1)
+threading.Thread(target=loop, daemon=True).start()
+for l in sys.stdin: pass
+T
+  local row
+  for mode in visible hidden; do
+    local extra=()
+    [ "$mode" = hidden ] && extra=(--action new_tab)
+    TBLOCKED_PLUGINS_DIR="$TMP/plugins" "$BIN" --action plugin_widget_0 "${extra[@]}" --exit-after 40 >/dev/null 2>&1 &
+    local pid=$!
+    sleep 8
+    local kid; kid=$(pgrep -P "$pid" | head -1)
+    read -r cpu_app _ < <(cpu_wakeups "$pid" 15)
+    local cpu_kid="0"
+    [ -n "$kid" ] && read -r cpu_kid _ < <(cpu_wakeups "$kid" 5)
+    local rss=""
+    [ -n "$kid" ] && rss=$(ps -o rss= -p "$kid" | awk '{printf "%.0f MB", $1/1024}')
+    local fp; fp=$(footprint_mb "$pid")
+    wait "$pid" || true
+    ROWS+=("| python plugin widget, $mode | $fp (plugin $rss) | ${cpu_app}% + ${cpu_kid}% plugin | | |")
+  done
+}
+
+# The plugin manager open and visible (it refreshes once a second).
+manager() {
+  TBLOCKED_PLUGINS_DIR="$TMP/plugins" "$BIN" --action plugin_manager --exit-after 40 >/dev/null 2>&1 &
+  local pid=$!
+  sleep 6
+  read -r cpu wk < <(cpu_wakeups "$pid" 20)
+  local fp; fp=$(footprint_mb "$pid")
+  wait "$pid" || true
+  ROWS+=("| plugin manager pane visible (6–26 s) | $fp | $cpu% | $wk/s | |")
+}
+
 case "${1:-all}" in
   widgets) widgets ;;
+  plugin) plugin ;;
+  manager) mkdir -p "$TMP/plugins"; manager ;;
   idle) idle ;;
   throughput) throughput ;;
   scrollback) scrollback ;;
   panes) panes ;;
   magnify) magnify ;;
-  all) idle; throughput; scrollback; panes; magnify; widgets ;;
+  all) idle; throughput; scrollback; panes; magnify; widgets; plugin; manager ;;
   *) echo "unknown scenario: $1" >&2; exit 2 ;;
 esac
 
