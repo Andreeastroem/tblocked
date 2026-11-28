@@ -1,0 +1,539 @@
+# tblocked — architecture
+
+_Draft 2, 2026-11-28. All §17 questions answered by the user; awaiting a final go-ahead for Phase 0._
+
+This document is about **how** to build tblocked. `FEATURES.md` decides **what** to build, and it wins if the two disagree.
+Status markers are the same as in the spec:
+- ✅ decided by the user
+- 🟡 proposed by Claude, awaiting approval
+- ❓ open
+
+The questions to answer are collected in §17.
+
+---
+
+## 0. Inputs (decided)
+- ✅ **macOS only for v1, portable core.** Everything OS-specific goes through `tb-platform` (§3).
+- ✅ **Tab completion is hybrid:** our own completion for paths, commands and history, plus the live zsh for arguments (§8).
+- ✅ **Plugin permissions:** the protocol-level ones are enforced; `exec` and `net` are declared and audited (§11.4).
+- ✅ **Session restore** brings back the layout and cwds, with fresh shells (§12.4).
+- Toolchain: Rust is **not installed** on the dev machine (an Apple M4 with 10 cores and 16 GB). Phase 0 starts with `rustup` (stable).
+
+## 1. The main choices at a glance
+| # | question (HANDOVER risk) | proposal |
+|---|---|---|
+| 1 | blocks vs emulation | 🟡 **One live emulator per pane plus frozen blocks.** `alacritty_terminal` emulates the *running* command. Lines that become immutable are frozen into a compact per-block store (text + style runs, about 1.1 B/char instead of 24 B/cell). Finished blocks never touch the emulator again. |
+| 2 | input routing | 🟡 **Three modes per terminal pane, driven by OSC 133 and the alt screen:** `Editing`, `Running` and `FullScreen`. Keys go to our editor in `Editing` and raw to the PTY in the other two. ⌘ shortcuts never reach the PTY. |
+| 3 | zsh bootstrap | 🟡 **A `ZDOTDIR` shim** sources the user's real dotfiles, then adds hooks. Commands are submitted through a **private key sequence and a per-pane command file**, which handles multi-line commands exactly and bypasses paste magic. |
+| 4 | completion | ✅ hybrid. 🟡 The zsh half is an `fzf-tab`-style `compadd` capture inside the live shell, with results returned through a private OSC. |
+| 5 | UI stack | ✅ **A hand-rolled retained UI** on `winit` + `wgpu` + `cosmic-text`/`swash`, with our own glyph atlas and an instanced cell renderer. No UI framework. Rendering sits behind a backend-neutral scene (§3.1), so it can be swapped later. |
+| 6 | threads | 🟡 **No async runtime.** The main/UI thread, **one IO thread** (kqueue via `polling`) for every PTY and plugin pipe, one lazily started worker thread, and the FSEvents thread. About 4 threads when idle. |
+| 7 | plugin permissions | ✅ as decided. 🟡 Audit via process groups plus `libproc` during `plugin check`. |
+| 8 | config | 🟡 `serde` + `toml` to read, **`toml_edit` to write** (keeps the user's comments), and `notify` to watch. |
+| 9 | system stats | 🟡 `sysinfo` with targeted refreshes on the worker thread, only while a widget that needs them is visible. |
+
+---
+
+## 2. Process and thread overview
+```
+                     ┌──────────────────────── tblocked process ────────────────────────┐
+  keyboard/mouse ──▶ │ MAIN / UI THREAD (winit event loop, ControlFlow::Wait)            │
+                     │  App state · layer stack · key routing · editor · layout          │
+                     │  damage → rebuild dirty pane draw lists → wgpu draw → present     │
+                     │        ▲ EventLoopProxy (coalesced: ≤1 pending wake)              │
+                     │        │                                                          │
+                     │ IO THREAD (polling/kqueue)                                        │
+                     │  PTY master fds ──read──▶ OSC splitter ──▶ Term (alacritty)       │
+                     │                                      └──▶ BlockStore (freeze)     │
+                     │  plugin stdout/stderr ──▶ NDJSON framing ──▶ msg queue → UI       │
+                     │  child exit (EVFILT_PROC) · queued PTY/plugin writes              │
+                     │                                                                   │
+                     │ WORKER THREAD (spawned on demand, exits after 30s idle)           │
+                     │  search / search-all-panes · history load · sysinfo · git status  │
+                     │  chip commands · decoration counts on big blocks · plugin check   │
+                     │                                                                   │
+                     │ FSEVENTS THREAD (notify) config.toml · plugin dirs                │
+                     └───────────────────────────────────────────────────────────────────┘
+   children: one zsh per terminal pane (PTY) · plugin processes (pipes, own process group)
+```
+
+---
+
+## 3. Crate layout
+🟡 This is a cargo workspace. Arrows show dependencies. The pure crates (no GPU, no window) are unit-testable and run headless in CI.
+
+```
+tblocked/
+  crates/
+    tb-platform/  macOS seam: PTY open/spawn (rustix), vibrancy (objc2-app-kit), open URL,
+                  process info (libproc), key-name mapping. Linux impl later.
+    tb-term/      OSC splitter, Term wrapper, block model, BlockStore (frozen lines),
+                  wrap/height index, search engine, decoration matching.        [pure]
+    tb-shell/     zsh integration scripts (include_str!), ZDOTDIR materialization,
+                  submit + completion protocol (encode/decode).                  [pure]
+    tb-editor/    input editor model: buffer, graphemes, word motions, undo,
+                  history + ghost suggestion, local completion.                  [pure]
+    tb-layout/    tabs, split tree, sizes, close-gives-space-back, (de)serialize
+                  to layout-template TOML, session file.                         [pure]
+    tb-config/    config.toml schema + defaults, theme derivation (10 → tokens),
+                  keymap parsing, toml_edit writer, validation errors.           [pure]
+    tb-plugin/    protocol v1 types + ViewNode (serde + schemars), manifest,
+                  permission checks, host (process lifecycle), checker.          [pure-ish]
+    tb-widgets/   built-in widget collectors (sysinfo, git, clock) → ViewNode.
+    tb-app/       App, Tab, Pane state, layer stack, key routing, Actions, keymap.
+                  Takes our own InputEvent type (not winit's); draws nothing.     [pure]
+    tb-scene/     backend-neutral display list: rects, rounded rects, glyph runs,
+                  cell grids, images, blur/backdrop regions, clips, per-pane layers. [pure]
+    tb-ui/        layout + chrome components (headers, rail, palette, drawers,
+                  overlays), view-node renderer: App state → Scene.              [pure]
+    tb-render/    the only wgpu crate: Scene → GPU. Glyph atlas, cell pipeline,
+                  SDF quads, gradient, blur, magnify compositor, damage replay.
+  src/main.rs     binary: winit window + event loop glue (winit events → InputEvent,
+                  Scene → tb-render), or `tblocked plugin …` CLI (no window).
+```
+Notes:
+- **The plugin protocol types sit in `tb-plugin` and do not depend on UI code**, so the CLI (`plugin check`, `plugin schema`) and the host share exactly one definition. `schema.json` is generated from these types with `schemars`, so the docs can never drift from the code.
+- The handover suggested `tb-pty`. It is folded into `tb-platform`, since PTY spawning is the most OS-specific part.
+
+### 3.1 Rendering is decoupled
+✅ The user asked for this (2026-11-28). The rule: **only `tb-render` knows about wgpu, and only `src/main.rs` knows about winit.** Everything else talks in our own types.
+```
+winit event → main.rs → InputEvent → tb-app (state changes, sets dirty flags)
+                                         ↓
+                          tb-ui builds a Scene for dirty panes (cached per pane)
+                                         ↓
+                          tb-render draws the Scene with wgpu → present
+```
+What a swap would cost later:
+| swap | what changes | what survives |
+|---|---|---|
+| another GPU backend (e.g. Metal directly, or a CPU renderer for tests) | rewrite `tb-render` only | everything else |
+| another windowing library | rewrite the glue in `src/main.rs` | everything else |
+| a whole UI framework (e.g. `gpui`) | `tb-ui`, `tb-render` and the glue; the framework would own layout and drawing | `tb-app` (state, routing, actions), `tb-term`, `tb-editor`, `tb-shell`, `tb-layout`, `tb-config`, `tb-plugin`, `tb-widgets`: most of the code |
+
+Bonus: because `tb-ui` emits a plain Scene, UI tests can assert on the Scene (e.g. "the search chip shows `8 hidden`") without a GPU or window.
+
+---
+
+## 4. Data model
+```rust
+struct App {
+    tabs: Vec<Tab>, active_tab: TabId,
+    overlay: Option<AppOverlay>,        // §7: at most one (mutually exclusive, §14.2)
+    config: Arc<Config>, theme: Theme,  // Theme = derived tokens
+    keymap: Keymap, actions: ActionRegistry,
+    plugins: PluginHost, toasts: Vec<Toast>, ...
+}
+enum AppOverlay { Palette(PaletteState), SearchAll(SearchAllState), Menu(MenuState), Drawer(DrawerKind) }
+
+struct Tab { id, tree: SplitTree, focused: PaneId, magnified: Option<MagnifyState>,
+             last_terminal: Option<PaneId> }          // context for git widget + plugins
+
+struct SplitTree { nodes: Arena<Node>, root: NodeId }
+enum Node { Split { dir: Row|Col, children: Vec<(NodeId, f32 /*share*/)> },
+            Leaf  { pane: PaneId, split_from: Option<PaneId> } }   // §2 "space goes back"
+
+struct Pane { id, title, kind: PaneKind, ui: PaneUi }
+enum PaneKind { Terminal(TerminalPane), Widget(WidgetPane), Plugin(PluginPane), PluginManager(..) }
+struct PaneUi {                          // per-pane UI state, survives search bar close (§4)
+    search: SearchState,                 // last text, toggles, results
+    filters: BlockFilters,               // remembered → header chip
+    auto_fold: bool, scroll: ScrollPos,
+    layers: PaneLayers,                  // §7: line filter, search bar, block selection
+}
+```
+
+### 4.1 Terminal pane
+```rust
+struct TerminalPane {
+    pty: PtyHandle,                       // master fd, child pid, size
+    shared: Arc<Mutex<TermShared>>,       // written by IO thread, read by UI thread
+    editor: Editor,                       // tb-editor (UI thread only)
+    mode: InputMode,                      // Editing | Running | FullScreen | Classic
+    cwd: PathBuf, git: Option<GitHead>,
+}
+struct TermShared {
+    term: alacritty_terminal::Term<..>,   // VT state + the live grid (running block only)
+    phase: ShellPhase,                    // Startup | Prompt | Input | Output | NoIntegration
+    blocks: BlockStore,
+    dirty: PaneDirty,                     // bitflags: CONTENT | BLOCKS | CWD | MODE | TITLE
+}
+```
+
+### 4.2 Blocks and the block store
+```rust
+struct BlockStore { blocks: VecDeque<Block>, bytes: usize, cap: usize, next_id: BlockId }
+struct Block {
+    id, command: String, cwd: PathBuf, started: Instant, duration: Option<Duration>,
+    exit: Option<i32>,
+    out: Arc<FrozenLines>,       // immutable once finished; shared with search thread
+    live: bool,                  // still running → tail rows come from Term
+    fold: FoldState, line_filter: Option<LineFilter>,
+    deco: DecoSummary,           // "1 error" counts, computed once on finish
+    plugin_results: Vec<PluginBlockResult>,
+}
+struct FrozenLines {             // logical (unwrapped) lines
+    text: String,                // all lines concatenated, no '\n'
+    line_start: Vec<u32>,        // byte offset of each line
+    line_width: Vec<u32>,        // display width in cells → wrap count = ceil(w / cols)
+    styles: Vec<StyleRun>,       // (byte_offset, StyleId) run-length; StyleId → palette table
+    hyperlinks: Vec<LinkSpan>,   // OSC 8
+}
+```
+- **Memory:** about 1.1 bytes per character of output, against 24 bytes per cell in a terminal grid. With the cap (§15) this keeps scrollback bounded and small.
+- **Reflow on resize is O(lines) integer work.** Each line's display width is stored, so a new width only needs `ceil(width / cols)` per line and a prefix sum per block. A block's height index is rebuilt lazily, for visible blocks first. One million lines take under 1 ms.
+- **Folding, line filter, search and decorations all work on logical lines.** That is what users mean by a "line", and these features don't depend on the window width.
+
+---
+
+## 5. Terminal emulation and blocks (risk 1)
+### 5.1 Options
+| | A: one grid per pane, blocks = row ranges | B: a grid per block (Warp-like) | **C: live grid + frozen blocks** 🟡 |
+|---|---|---|---|
+| reflow | the whole scrollback reflows, and row marks drift through the reflow | per block, but every block is a full grid | the live grid reflows itself; frozen blocks re-wrap from stored widths |
+| memory | 24 B per cell for all scrollback | 24 B per cell per block, plus the per-grid overhead | 24 B per cell only for the **screen**; 1.1 B/char for everything else |
+| cap / eviction | evicts lines from the top, cutting blocks in half | drop whole blocks | drop whole blocks; a giant block keeps its head and tail (§15) |
+| fold / filter / search | have to map rows back to blocks | natural | natural (logical lines) |
+| alt screen | native | needs a separate grid | native (the live `Term` has it) |
+
+### 5.2 How C works
+1. **OSC splitter (IO thread).** A `memchr` scan for `ESC ]` finds OSC 7, OSC 133 and our private OSC 6973 (§6). These are cut out of the stream, and the other bytes go to `Term` unchanged. A sequence split across `read()` calls is buffered, up to 4 KB.
+   - Why this is needed: vte's OSC handler covers 0/2/4/8/10–12/22/50/52/104/110–112 and only logs everything else as unhandled, so OSC 7 and OSC 133 would never reach `Term`. This was verified in the vte 0.15 source.
+2. **Phase machine.** The marks drive the phases:
+   - `A` → **Prompt** phase, then `B` → **Input** phase. Bytes in both phases are fed to `Term`, so its VT state stays correct, but the rows are thrown away. The prompt is hidden anyway (§6.3), and the echo of the command is already known.
+   - `C` → **Output** phase:
+     - clear `Term`'s screen and history, and move the cursor home;
+     - open a new `Block`, marked `live`;
+     - the editor hides and `InputMode` becomes `Running`.
+   - `D;<exit>` → freeze the remaining screen rows into the block, set the exit code and duration, mark it finished and clear the grid.
+3. **Incremental freezing.** A program can only rewrite the **visible screen**. Once a line has scrolled into `Term`'s history it can never change. After each IO batch the IO thread therefore:
+   - copies the history rows into the live block's `FrozenLines`, joining rows on `WRAPLINE` into logical lines and keeping one pending partial line;
+   - calls `grid.clear_history()`.
+   
+   As a result `Term` never holds more than one screen. `scrolling_history` is set to a small buffer (e.g. 2,000 rows) so a burst between two drains is never lost.
+4. **Rendering a live block** draws the frozen lines followed by the `Term` screen rows, up to the last non-blank row or the cursor. Progress bars (`\r`), colours, `fzf --height` and other cursor tricks are drawn correctly because they come from the real grid.
+5. **Alt screen** (`DECSET 1049` and friends) switches the pane to `FullScreen`, and the `Term` grid is drawn over the whole pane body (§14.5). When the app exits, the block carries on.
+6. **Without integration** (no `A` within 3 s of spawning, or the user ran `exec bash`), the pane falls back to `Classic`: a plain terminal with normal scrollback in `Term` (10k rows) and raw input. This degrades gracefully instead of breaking.
+7. **Nested shells** (ssh, `sudo -s`, docker exec) produce no marks, so their whole session is one long running block with raw input. That is the same as Warp without "warpify". Remote integration is out of scope for v1.
+8. **⌘K / `clear`.** ✅ ⌘K drops every block. The editor never intercepts typed text (no slash commands), so `clear` runs in the shell like any other command.
+
+### 5.3 Why alacritty_terminal
+- `alacritty_terminal` 0.26 is mature and fast, and Zed's terminal uses it too. It brings the alt screen, reflow, wide characters, kitty keyboard mode flags and the OSC 52 clipboard.
+- We use only `Term` + `vte`, **not** its `EventLoop` or `tty` modules: we own the threads and the PTY.
+- Alternatives:
+  - `libghostty-vt` 0.2: Ghostty's VT core through Rust bindings. It supports semantic prompts natively, but it is young, community-maintained and needs a Zig toolchain.
+  - `termwiz`, from WezTerm: heavier.
+- `tb-term` wraps the emulator behind a small `Emulator` trait (feed bytes, resize, read rows, modes), so Ghostty's core could replace it later.
+
+---
+
+## 6. zsh integration and bootstrap (risk 3)
+### 6.1 Bootstrap without touching the user's dotfiles
+- tb-shell writes its scripts to `~/Library/Application Support/tblocked/shell/zsh/`, versioned: they are rewritten when the content hash changes.
+- zsh is spawned as a **login shell** (`zsh -l`, the macOS terminal convention) with these variables:
+  - `ZDOTDIR=<our dir>`
+  - `TBLOCKED_USER_ZDOTDIR=${ZDOTDIR:-$HOME}`
+  - `TBLOCKED_PANE=<id>`
+  - `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=tblocked`
+- Our `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` each source the user's matching file from `$TBLOCKED_USER_ZDOTDIR`.
+- Our `.zshrc` runs the user's `.zshrc` first and installs our hooks afterwards. `.zlogin` then **sets `ZDOTDIR` back** to the user's value, so nested `zsh` behaves normally.
+- Ghostty, kitty and WezTerm all use this same technique.
+
+### 6.2 Hooks
+- `precmd`, appended **last** so it runs after p10k or starship:
+  - emit `OSC 133;D;$?`, `OSC 7;file://$HOST$PWD` and `OSC 133;A`;
+  - set the prompt (below).
+- `preexec`: emit `OSC 133;C`.
+- `chpwd`: emit `OSC 7`. The host reads `.git/HEAD` itself (§6.5).
+- `zle-line-init`: emit `OSC 133;B`.
+- Private **OSC 6973** carries our own messages: completion results, the submit acknowledgement and the integration version.
+
+### 6.3 Prompt
+- `PS1` and `RPS1` are set to empty strings in our `precmd`, after the user's theme hooks.
+- The prompt the user sees is our editor with `❯`, plus the chips.
+- p10k's instant prompt and similar startup output are swallowed by the Startup phase. That output goes into a hidden "shell startup" pseudo-block, which is shown only when it contains something other than prompt noise, e.g. an error from `.zshrc`.
+
+### 6.4 Submitting commands
+🟡 Submission is a **private trigger key plus a command file**:
+1. The host writes the exact command text to `$TMPDIR/tblocked-$UID/<pane>/cmd`. The directory has mode 0700, and the file is written atomically.
+2. The host sends the trigger sequence `ESC [ 6973 ~` to the PTY. Our integration binds it with `bindkey` to the widget `_tb_submit`.
+3. `_tb_submit` runs `BUFFER="$(<$file)"; zle .accept-line`.
+
+Why this over bracketed paste:
+- Multi-line commands arrive byte-exact.
+- It bypasses `bracketed-paste-magic` and `url-quote-magic`.
+- Any typeahead in ZLE's buffer is replaced instead of being prepended.
+- zsh still writes the command to the user's normal history.
+
+Known limitation: keys typed while a command runs go to the PTY (§7). If the command ends before they are read, zsh reads them into its own buffer, and our next submit discards them. Warp behaves the same way.
+
+### 6.5 Cwd and git, cheaply
+- The cwd comes from OSC 7.
+- **The git branch is read by the host**: walk up from the cwd to find `.git`, then read `HEAD`. That is a single file read with no process.
+- FSEvents watches `.git/HEAD` of the focused pane's repo, so a checkout updates the chip.
+- Dirty state and ahead/behind come from `git status --porcelain=v2 -b`, run on the worker thread, **only while the git widget is visible**, at most every 2 s and on `precmd`.
+
+---
+
+## 7. Focus, layers and input routing (risk 2 + FEATURES §14)
+### 7.1 Layers
+- **App level:** `App.overlay: Option<AppOverlay>`. It is a single slot, so **"one overlay at a time" (§14.2) holds by construction**: opening one replaces the other. The palette's second step lives inside `PaletteState`.
+- **Pane level**, inside `PaneUi.layers`, topmost first:
+  1. `line_filter`
+  2. `search_bar`
+  3. `block_selection`
+- **Tab level:** `magnified` is pane state rather than an overlay, so it survives the palette and drawers opening (🟡 §14.2).
+
+### 7.2 Terminal input modes
+| mode | entered when | keys go to | Esc | Ctrl+C / D / Z |
+|---|---|---|---|---|
+| `Editing` | `A`/`B` mark (prompt is idle) | our editor | (pane layers) | C: clear the editor · D: on an empty editor, send `^D` (exits zsh, like a normal terminal) · Z: ignored |
+| `Running` | `C` mark | **raw to the PTY**, encoded per `Term` modes (DECCKM, keypad, kitty flags) | to the PTY when no pane layer is open | written as `0x03`/`0x04`/`0x1A`; the tty driver sends the signals |
+| `FullScreen` | alt screen on | raw to the PTY, plus mouse if the app enabled mouse reporting (⇧ bypasses) | **to the app** unless an *app-level* layer is open (§14.1) | as `Running` |
+| `Classic` | no integration | raw to the PTY | to the PTY | as `Running` |
+
+- **Paste:** into the editor in `Editing`. In the other modes it goes to the PTY, wrapped in `ESC[200~ … ESC[201~` when the app enabled bracketed paste (mode 2004).
+- **⌘ shortcuts never reach the PTY**, in any mode, as in every macOS terminal.
+- **⌥ as Meta** in `Running`/`FullScreen`: ✅ `option_as_meta = "left"` by default (left ⌥ sends Meta/ESC-prefix, right ⌥ composes special characters); configurable `left | right | both | none`.
+- **The cursor.** In `Editing` the editor draws `❯` and the caret (blinking per §5). In the other modes the grid cursor is drawn.
+
+### 7.3 Routing a key, the single algorithm
+```
+on_key(k):
+  1. if overlay = Some(o):  o.handle(k)?   → done      (Esc: o.back_or_close())
+  2. a = keymap.lookup(k, context())        // context = which layers/mode are active
+     if a is Some and a.scope allows here:  dispatch(a) → done
+  3. pane = focused pane
+     for layer in pane.layers (top first):  layer.handle(k)? → done   (Esc closes that layer)
+  4. match pane.kind/mode:
+       Terminal Editing      → editor.handle(k) (Esc: nothing left → unmagnify, §14.1 step 7)
+       Terminal Running/Full → pty.write(encode(k, term.modes))
+       Widget/Plugin         → view focus (buttons, table rows), Esc → unmagnify
+```
+- **Esc follows FEATURES §14.1 exactly.** One layer closes per press, because every step returns `done`.
+- The one exception is full screen: in step 3, when the pane is `FullScreen`, Esc skips the pane layers and goes to the app, **except** while the pane's search bar is open: ✅ ⌘F works over a full-screen app (highlights only, the app's cursor never moves), and that search bar takes Esc first.
+- **Everything is an `Action`.** Keymap entries, palette rows, rail buttons, pane header buttons, menu items and plugin palette entries are all `Action` values dispatched through one function. The palette is therefore simply the list of registered actions with labels, and keybindings can be configured without extra work.
+- **Keymap contexts** follow VS Code/Wave-style `when` clauses: `palette`, `search_bar`, `block_selected`, `editing`, `running`, `fullscreen` and `any`. Defaults come from FEATURES §12, and `[keys]` in config.toml overrides them (§17 Q7).
+
+---
+
+## 8. Tab completion (✅ hybrid)
+- **Local completion (tb-editor, instant):**
+  - paths, by reading the directory relative to the pane's cwd;
+  - command names, from a `$PATH` scan cached and invalidated on `PATH` change;
+  - aliases and functions, sent once by the integration after startup as `OSC 6973;names;…`;
+  - history entries.
+- **zsh completion** applies to an argument position whose command is not path-like. The flow:
+  1. The host writes the buffer and cursor to the pane's `cmp` file and sends `ESC [ 6974 ~`.
+  2. The `_tb_complete` widget sets `BUFFER`/`CURSOR` and runs `zle complete-word`, with `compadd` wrapped to collect the candidates instead of displaying them. `fzf-tab` uses the same technique, which shows it works inside a live ZLE.
+  3. The widget writes the candidates and descriptions to a response file, emits `OSC 6973;cmp;<seq>`, and restores `BUFFER`.
+  4. The redraw output falls in the Input phase and is discarded.
+- The request is cancelled when the user keeps typing (sequence numbers), with a 300 ms timeout. Local results show immediately and zsh results merge in when they arrive.
+- **Cost:** zero processes, about one ms to tens of ms of the shell's own time per request.
+- **Phase:** local completion is part of Phase 1; the zsh half is Phase 3.
+
+---
+
+## 9. Rendering and UI (risk 5)
+### 9.1 Stack
+🟡 Proposed stack:
+- `winit` 0.30: window and events.
+- `wgpu` 30: the Metal backend on macOS.
+- `cosmic-text` 0.19: shaping and font fallback. A curated fallback list is loaded lazily instead of scanning every system font at startup.
+- `swash`: rasterization.
+- `objc2-app-kit`: vibrancy and the title bar.
+
+### 9.2 Why not a framework
+| | idle cost | glass / blur / animation | fights a terminal grid? | text | risk |
+|---|---|---|---|---|---|
+| **hand-rolled on wgpu** 🟡 | exactly what we write | full control (custom passes) | no, the grid is our own instanced pass | cosmic-text/swash, very good | more UI code to write (lists, text fields, scroll views) |
+| iced 0.14 | low (reactive) | custom shaders possible, no blur primitive | view rebuilds on every message; the grid would be a custom widget anyway | cosmic-text | Elm-style rebuilds of a big state |
+| egui 0.37 | 0 idle, but **every event re-lays out and re-tessellates the whole UI** | weak | streaming output = a full UI rebuild per frame | ok | fails "render on damage" in spirit |
+| gpui 0.2 | low; Zed proves it with alacritty_terminal | window vibrancy yes; **no custom shaders** (pane glass and magnify blur would need tricks) | no (Zed's terminal) | excellent (Core Text) | API churn, a big dependency tree and long compiles; it is Zed's internal framework |
+| vello | compute-heavy GPU path | strong | no | good | not lean for a mostly-idle app |
+
+Our UI surface is large but **bounded and known**: headers, rail, palette list, drawers, toasts, a few form controls for the theme editor, and the 13 plugin view nodes. A small retained component tree is enough:
+- each component has a cached layout and a cached draw list;
+- `Dirty` flags propagate upward;
+- our own simple flex layout for `row`/`col` with gaps. `taffy` is kept in reserve in case we outgrow it.
+
+### 9.3 Render passes, per frame and only when damaged
+1. **Background.** The gradient/mesh is **evaluated in the fragment shader**: 3 colours plus an angle, with dithering. There is no full-resolution cached texture, which saves about 24 MB at Retina window sizes.
+2. **Blurred background for glass.** A dual-Kawase blur at **¼ resolution** (blur is low-frequency, so it looks the same). It is rebuilt only on resize or theme change and takes about 1.5 MB.
+3. **Panes:**
+   - an SDF rounded-rect quad that samples the blurred background, with tint, opacity and border;
+   - then the content: **an instanced cell pass** (one instance per visible glyph, from the atlas), quads for backgrounds, selection and highlights, and chrome text.
+4. **Overlays** (palette, drawers): glass over a blurred snapshot of the scene beneath.
+5. **Magnify.** During the ~340 ms animation the scene behind is rendered to a ½-resolution texture and blurred live. After that it is **snapshotted**, and the snapshot is refreshed at most 2×/s while the panes underneath change.
+
+### 9.4 Damage and frame pacing
+- `ControlFlow::Wait`; nothing runs when idle.
+- IO thread → sets `PaneDirty` → a single coalesced `EventLoopProxy` wake → the UI rebuilds the draw lists of dirty panes only → `request_redraw`.
+- A redraw draws every pane from its **cached** instance buffers. Metal drawables don't keep earlier contents, so partial presents aren't worth it; replaying cached buffers costs a few thousand quads.
+- **Streaming output** (`yes`, `cat` on a big file) is capped at one frame per display refresh. 🟡 `max_fps` (config) defaults to 60, so ProMotion's 120 Hz isn't spent on scrolling text.
+- **Cursor blink:** one redraw per 530 ms, only while the window has key focus. ✅ The blink stops after 30 s without input, which brings idle wakeups to zero.
+- **Lay out only visible lines.** The scroll position maps to (block, logical line, wrap row) through the per-block height prefix sums (§4.2).
+
+### 9.5 Glyph atlas
+- One R8 atlas for monochrome glyphs and one RGBA atlas for colour emoji.
+- Both start at 1024² and grow on demand to 4096².
+- ASCII uses a fast path (char → glyph, no shaping). Everything else is shaped per run and cached by (text, style).
+
+### 9.6 Measuring
+✅ The `gpui` comparison spike is skipped for now (user, 2026-11-28). Phase 0 still records the skeleton's idle RSS, CPU and wakeups as the baseline; §3.1 keeps a later swap possible if the numbers disappoint.
+
+---
+
+## 10. Threads and IO (risk 6)
+- **No tokio.** A multi-threaded runtime spawns one thread per core (10 here) and brings in a lot of code. Nothing we do needs async.
+- **The IO thread** runs a `polling` (kqueue) loop over:
+  - PTY masters (non-blocking);
+  - plugin stdout and stderr;
+  - child exits via `EVFILT_PROC`;
+  - a wake pipe for commands from the UI.
+- Per readable PTY, the IO thread reads up to 64 KB, then locks `TermShared`, splits OSC, feeds `Term`, freezes rows and sets dirty flags. Per-pane chunk limits keep a flooding pane from starving the others.
+- **Writes:** the UI thread writes to a PTY directly when that wouldn't block. Large pastes go to the IO thread's write queue.
+- **Locking.** There is one `Mutex` per pane. The IO thread holds it for at most one 64 KB chunk (well under 1 ms), and the UI thread holds it while copying the visible rows. Frozen blocks are `Arc`'d and immutable, so search never takes the lock.
+- **The worker thread** is spawned on the first job and exits after 30 s idle. Jobs carry a cancellation token, and search streams results back incrementally.
+- **Timers** (blink, animation, debounce, plugin idle timeouts, widget refresh) live in a min-heap on the UI thread and drive `ControlFlow::WaitUntil`. They need no threads.
+
+---
+
+## 11. Plugin host
+### 11.1 Static contributions (no process)
+- At startup, and on hot reload, the host scans `~/.config/tblocked/plugins/*/plugin.toml`.
+- Palette entries, chips, decoration regexes and block-action `when` rules are registered from the manifests alone. A plugin process starts only when one of them is used (§8.4).
+
+### 11.2 Processes
+- Plugins are spawned with `std::process::Command` and piped stdio, each in **its own process group**.
+- The IO thread frames stdout into NDJSON lines (max 1 MB per line) and parses them with `serde_path_to_error`, so errors carry exact JSON paths. Messages go to the UI queue.
+- Logs are kept in capped ring buffers per plugin: stderr 256 KB, protocol log 512 KB.
+- **Lifecycle state machine:**
+  ```
+  Stopped → Starting (init, wait for hello ≤5s) → Running
+  Running ⇄ Paused   (pane hidden: SIGSTOP the group; shown: SIGCONT)
+  Paused → Stopped   (hidden > idle_timeout, default 5 min: SIGTERM, SIGKILL after 2s)
+  Running → Crashed  (exit) → restart policy with backoff (1s, 2s, 4s… cap 30s)
+  ```
+  SIGSTOP needs no protocol change and stops CPU use immediately. The pages stay resident, which is why the idle timeout exists.
+- **Hot reload:** a change under the plugin's directory, debounced by 300 ms, restarts its running instances in place.
+
+### 11.3 Views
+- `render {view}` messages are deserialized into the typed `ViewNode` enum.
+- The whole tree is replaced on each message, and only that pane is laid out again.
+- Nodes are drawn with the theme's **tones**. Hover on sparklines and bars uses the shared graph-hover component from §6.
+
+### 11.4 Permissions (✅ level decided)
+- **Enforced by the host's message handler:**
+  - `run` needs `terminal = ["run"]`;
+  - `open_url` needs `open_url = true`;
+  - `context` messages are only sent if `context = true`.
+  
+  A denial is logged with the exact manifest fix.
+- **Audited by `plugin check`.** During the 15 s soak test the checker:
+  - polls the plugin's process group with `libproc` (`proc_listchildpids` and the executable path) and compares it against `exec`;
+  - polls socket file descriptors (`proc_pidinfo` with `PROC_PIDFDSOCKETINFO`) for remote hosts and compares them against `net`.
+  
+  Anything undeclared fails the check, with a fix hint.
+- The docs say: **"not a sandbox"**.
+
+### 11.5 CLI
+- `tblocked plugin …` runs the same `tb-plugin` host code **headless**, with no window and no wgpu.
+- `check` drives a real handshake, validates every `render` against the schema, and outputs `--json` for agents.
+
+---
+
+## 12. Config, themes, hot reload, session (risk 8)
+- **Reading:** `serde` + `toml`, with defaults for everything. Unknown keys produce warnings, not errors.
+- **Hot reload.** On a change, debounced by 150 ms, the file is parsed into a new `Arc<Config>`:
+  - if the new config is valid, it is swapped in and the theme, keymap and layouts are re-derived;
+  - if it is invalid, the **old one stays active** and a toast shows the error with its TOML path.
+- **Writing.** The theme editor, "save tab as layout" and layout deletion change `config.toml` through **`toml_edit`**, which keeps the user's comments and ordering. Writes are atomic (temp file + rename), and our own write is ignored by the watcher.
+- **Theme derivation.** The 10 inputs become the tokens (dim text, borders, hover, selection, tone colours…) through mixing in OKLCH, with a few dozen lines of our own colour math.
+- **Session restore (✅).** Every tab's tree is serialized with **the same code as layout templates**, plus each terminal's cwd. It is saved to `~/Library/Application Support/tblocked/session.toml` on quit and 2 s after any layout change. ✅ At launch, the session wins over `startup_layout`, which is used only when there is no session or `restore_session = false`.
+
+## 13. Widgets and system stats (risk 9)
+- `tb-widgets` collectors run on the worker thread, driven by timers that exist **only while their widget is visible**.
+- Refreshes are targeted: CPU, memory and network every 1 s; processes every 2 s or slower, using `sysinfo` with a minimal refresh kind.
+- Samples are kept in ring buffers of 120 points.
+- Each collector produces a `ViewNode`, so built-in widgets and plugin widgets share **one renderer**, the same hover behaviour and the same ⌘F text extraction.
+
+## 14. Search
+- **⌘F (pane)** sends a job to the worker thread with `Arc<FrozenLines>` snapshots and a copy of the live screen text. It uses the `regex` crate, or a literal search, with case and scope options.
+- Results stream back per block. The visible blocks are searched first, so the count fills in progressively.
+- Highlights are drawn for visible lines only.
+- §14.4 precedence: lines that have matches skip drawing links and decorations.
+- **⌘⇧F (all panes)** runs the same engine over every terminal pane, plus their titles, cwds and commands. It is cancelled when the query changes.
+- **Line filter (⌥⌘F)** is a per-block view, `Vec<line index>` plus context, computed on the worker for big blocks.
+
+---
+
+## 15. Resource budget and measurement plan
+### 15.1 Proposed targets
+These go into the baseline, and they are 🟡 proposals until the Phase 0 numbers exist.
+| scenario | target |
+|---|---|
+| idle, 1 terminal pane, window unfocused | **0.0% CPU, ~0 wakeups/s**, RSS ≤ 80 MB (wgpu/Metal is most of it) |
+| idle, focused, cursor blinking | < 0.3% CPU, ≤ 3 wakeups/s (0 once the blink stops) |
+| each extra terminal pane | ≤ 3 MB of our own memory (zsh itself is about 3–5 MB extra) |
+| `cat` of a 100 MB file | finishes; peak RSS stays within the cap + 20 MB; the UI stays responsive |
+| scrollback | ✅ defaults, set in `config.toml` `[limits]` and hot-reloaded: **16 MB of frozen text per pane** (about 200k lines of 80 chars) and **64 MB in total**; evict the oldest whole blocks; a single huge block keeps its first 2k and last 10k lines, with "··· N lines dropped (scrollback cap)" in between |
+| magnify | ~41 frames at 120 Hz, then 0 |
+| resize drag | < 8 ms per frame, 10k-line blocks visible |
+
+### 15.2 How we measure
+- **`scripts/measure.sh <scenario>`:**
+  - launches tblocked with `--measure <scenario>`, a built-in driver that opens panes, runs commands and then idles;
+  - samples `top -l N -stats pid,cpu,idlew,mem,threads` and the `footprint` (phys_footprint) every second for 60 s;
+  - appends one row to `bench/results.md` with the git hash.
+- **Internal counters**, behind a debug overlay (⌘⌥⇧D) and `--measure` output: frames rendered, redraw reasons, IO bytes per second, frozen bytes per pane, atlas size, thread count.
+- `powermetrics --samplers gpu_power` is used occasionally, since it needs sudo.
+- **Every phase ends by re-running the scenarios** and comparing against the Phase 0 baseline. A regression of more than 10% needs an explanation.
+
+---
+
+## 16. Phasing
+✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.
+- **Phase 0, skeleton and baseline:**
+  - install rustup and set up the workspace, CI-less `cargo test` and the measure script;
+  - a winit window with glass background passes 1–2, an atlas and the cell pass;
+  - one zsh pane in **Classic** mode through `tb-platform` PTY + `Term`;
+  - **record the baseline.**
+- **Phase 1, core identity:**
+  - shell bootstrap, OSC splitter, phase machine, frozen blocks with block headers;
+  - the editor (macOS editing, undo, history, ghost suggestion, **local completion**);
+  - the submit protocol;
+  - `Running`/`FullScreen` raw input, the key encoder, paste, mouse in full screen.
+- **Phase 2, layout and look:**
+  - tabs, split tree, resize, magnify, rail;
+  - keymap + `config.toml` + hot reload;
+  - theme derivation, glass, the theme editor drawer;
+  - **session restore**.
+- **Phase 3, blocks power features:**
+  - sticky headers, folding/auto-fold;
+  - search + filters + chip, search all panes, line filter, scrollbar markers;
+  - decorations → vim links;
+  - **zsh completion**;
+  - the scrollback cap and eviction.
+- **Phase 4, extensibility:**
+  - built-in widgets, the plugin host + protocol v1, the view renderer;
+  - the plugin manager pane, the CLI (`new`/`check`/`list`/`schema`/`logs`);
+  - the palette (ranked fuzzy, two-step), layout templates + drawer;
+  - chips, block actions.
+
+Each phase ends with: the measurement re-run, a short demo to the user, and FEATURES status updates.
+
+---
+
+## 17. Decisions log (2026-11-28)
+- ✅ Live grid + frozen blocks (§5).
+- ✅ UI on `winit` + `wgpu`, hand-rolled, with rendering decoupled behind `tb-scene` (§3.1). No `gpui` spike for now.
+- ✅ Limits in `config.toml` `[limits]`, hot-reloaded: scrollback 16 MB per pane / 64 MB total, fold threshold 300.
+- ✅ The `❯` blink stops after 30 s idle.
+- ✅ `option_as_meta = "left"`.
+- ✅ ⌘F over a full-screen app highlights its visible screen, never moves its cursor; the search bar takes Esc first.
+- ✅ The restored session wins over `startup_layout`.
+- ✅ ⌘K clears blocks; no slash commands, `clear` goes to the shell.
+- ✅ Phasing (§16); v1 = end of Phase 4.
+
+No open architecture questions. New questions that come up during the build get added here.

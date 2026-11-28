@@ -2,10 +2,11 @@
 
 A personal, native terminal emulator in **Rust**: block-based like Warp, with widget panes and keybindings like Wave Terminal, glassy and themeable, extensible through agent-written plugins, and **lean on RAM, CPU and GPU**.
 
-**Status:** design phase done. **No Rust code yet.** Next up: the Rust architecture. Start with `HANDOVER.md`.
+**Status:** design phase done. **No Rust code yet.** Architecture in `ARCHITECTURE.md`: all questions answered (2026-11-28); **next is Phase 0**.
 
 ## Key files
 - `FEATURES.md`: **the spec, the source of truth for what to build.** Status markers: ✅ decided · ☑️ accepted (shown in a demo, no objection) · 🟡 proposed · ❓ open · ❌ rejected.
+- `ARCHITECTURE.md`: how to build it: crates, data model, blocks vs emulation, shell bootstrap, input routing, rendering, threads, plugin host, measurement plan, phasing. 🟡 until approved.
 - `HANDOVER.md`: the reference demo and its caveats, technical risks, suggested phasing, first steps for the architecture work.
 - `demos/07-tblocked.html`: **the integrated reference demo**, every agreed feature in one app. Use it for look, feel and interactions; the § button in its rail labels regions with their FEATURES section. It is generated from `demos/src-07/` (`python3 demos/src-07/build.py demos`), so edit the parts there. The browser reserves some ⌘ keys, so the demo also accepts ⌥; the real keybindings are in FEATURES §12.
 - `demos/archive/`: demos 01–06, the earlier topic deep-dives (historical, partly superseded).

@@ -38,6 +38,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ☑️ Block actions: copy output, copy command, re-run, fold, filter lines, plus actions added by plugins (§8).
 - ☑️ **Block selection:** ⌘↑ / ⌘↓ jump between visible blocks. With a block selected: ↑↓ move, ↩ re-runs, Space folds, ⌘C copies the output, Esc returns to the input.
 - ☑️ ⌘K clears all blocks in the pane.
+- ✅ **No slash commands:** the input never intercepts typed text; everything typed goes to the shell. ⌘K is the way to clear blocks, and `clear` runs in the shell as normal. (Decided 2026-11-28.)
 - ☑️ **Sticky headers:** while you scroll through a long block, its header stays pinned at the top of the pane. It shows the status, duration, cwd, the command and `line N / total`. Clicking it jumps to the start of the block.
 - ✅ **Long-output folding**, easy to toggle:
   - **⌘.** folds/unfolds the current block (the selected one, else the one whose header is pinned at the top).
@@ -69,8 +70,9 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ☑️ fish-style **ghost suggestion** from history. Accept it with → at the end of the line, or with Tab.
 - ☑️ ↑ / ↓ browse history only when the caret is on the first or last line.
 - ☑️ Ctrl+C clears the input, or interrupts the running block (SIGINT).
+- ✅ **⌥ while a command runs** (ssh, REPLs): left ⌥ acts as Meta, right ⌥ types special characters (`option_as_meta = "left"`, configurable). At the prompt our editor handles ⌥ itself. (Decided 2026-11-28.)
 - ☑️ **Context chips** above the input: cwd and git branch (built in), plus plugin chips (§8.4).
-- ✅ The `❯` prompt symbol blinks like a cursor while the input is focused, stays solid while you type, and is dimmed when the input isn't focused.
+- ✅ The `❯` prompt symbol blinks like a cursor while the input is focused, stays solid while you type, and is dimmed when the input isn't focused. ✅ It **stops blinking after 30 s without input** (stays solid) and resumes on the next key, so idle costs no wakeups. (Decided 2026-11-28.)
 
 ## 6. Widgets (demos 02, 03)
 - ✅ Widgets are panes.
@@ -138,6 +140,7 @@ Alternatives considered and rejected for now:
 ### 8.3 Manifest, permissions, lifecycle
 - ☑️ `plugin.toml` holds name, version, kind, title, icon, description, `command = [...]`, `protocol = 1` and `restart = "never"|"on-failure"|"always"`, plus `[permissions]`, `[block_action]`, `[config]` and contribution sections (§8.4).
 - ☑️ **Permissions** (anything not declared is denied, and the denial is logged with the exact fix):
+  - ✅ **Enforcement level (v1):** `context`, `terminal` and `open_url` are enforced by the host (they go through our protocol). `exec` and `net` are **declared and audited**: `tblocked plugin check` watches child processes and connections during the soak test and fails on anything undeclared. The docs say plainly that this is not a sandbox. (Decided 2026-11-27.)
   - `exec = [binaries]`, `net = [hosts]`
   - `context = bool` (receives the cwd/git of the active terminal)
   - `terminal = ["run"]` (may run commands in a pane)
@@ -178,6 +181,7 @@ Alternatives considered and rejected for now:
 - 🟡 Deleting doesn't ask for confirmation. Instead a toast offers **undo**, which restores the layout in its original position; the palette also gets a "Layout: undo delete (name)" entry. Deleting the startup layout resets startup to a single terminal. Tabs already opened from that layout keep their panes.
 - 🟡 **Save current tab as layout**: captures the split tree, current sizes, pane types, titles and run commands, and writes TOML.
 - 🟡 Startup layout: `startup_layout = "<name>"` in `[general]`.
+- ✅ **At launch, the restored session wins** (§13.4). `startup_layout` is used only when there is no saved session or `restore_session = false`. (Decided 2026-11-28.)
 - Cost: one shell per terminal pane, plus whatever `run` starts. Widgets and plugins follow the visible-only lifecycle.
 
 ## 11. Resource budget (hard requirement)
@@ -240,11 +244,11 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
 
 ## 13. Open questions (ask the user)
-1. **Platforms:** macOS-only for v1? Everything so far assumes macOS (⌘ keys, vibrancy, pmset).
-2. **v1 scope:** confirm the first iteration (HANDOVER.md has a suggested phasing).
-3. **Tab completion:** our editor replaces zsh's line editor, so where do completions come from? (Ask zsh in the background, write our own path/command/history completion, or a hybrid.)
-4. **Session restore** on relaunch (tabs, layouts, scrollback)? Not discussed yet.
-5. **Default limits:** scrollback cap per pane; fold threshold (demo: 300 lines).
+1. ✅ **Platforms:** macOS only for v1, with a portable core: OS-specific code (vibrancy, PTY details, process info, key names) sits behind a thin platform seam so Linux stays cheap to add later. (Decided 2026-11-27.)
+2. ✅ **v1 scope:** the five phases in ARCHITECTURE.md §16 (0 skeleton · 1 core · 2 layout and look · 3 block power features · 4 extensibility); v1 = the end of Phase 4. (Decided 2026-11-28.)
+3. ✅ **Tab completion: hybrid.** Paths, commands and history are completed in-process, instantly. Argument completion (git, kubectl, ssh hosts…) asks the pane's own idle zsh through a hidden widget from our shell integration; no extra process. The zsh part may land after Phase 1. (Decided 2026-11-27; mechanism in ARCHITECTURE.md.)
+4. ✅ **Session restore: layout + cwds.** Tabs, split tree, sizes, pane types, titles and each terminal's cwd come back with fresh shells (same serializer as layout templates). Scrollback is not restored. (Decided 2026-11-27.)
+5. ✅ **Default limits, all in `config.toml` and hot-reloaded:** scrollback cap 16 MB of output per pane and 64 MB in total; fold threshold 300 lines (show first 12 / last 8). (Decided 2026-11-28; values tunable without rebuilding.)
 6. **Rail:** always visible, or toggleable/hidden by default?
 7. **Configurable keybindings** in `config.toml`? (Assumed yes.)
 
@@ -262,6 +266,7 @@ These rules decide how features combine. They drive the focus and input-routing 
   6. block selection
   7. magnified pane
 - ✅ **While a full-screen app (vim, less…) runs in the focused pane, Esc goes to the app.** The exception is an app-level layer open above it (palette, overlay, menu, drawer): that layer takes Esc first. Restore a magnified pane with ⌘⇧↩ / ⌘M instead.
+- ✅ **⌘F over a full-screen app** opens the search bar and **highlights matches on the app's visible screen** but never moves the app's cursor or scrolls it (it searches only what is on screen). While the search bar is open it takes Esc first; after it closes, Esc goes to the app again. (Decided 2026-11-28.)
 
 ### 14.2 One overlay at a time
 - ✅ The palette, search-all-panes overlay, ＋ ▾ menu, theme drawer and layouts drawer are **mutually exclusive**: opening one closes whichever is open.

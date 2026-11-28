@@ -8,3 +8,7 @@
 # scratch files from headless demo tests
 demos/.t7*.html
 demos/.tmp*.html
+
+# editor swap files
+*.swp
+*.swo
