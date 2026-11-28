@@ -40,7 +40,21 @@ pub enum Status {
     Crashed(String),
 }
 
+/// ⌘F in a widget, plugin or manager pane: the visible text of its view.
+#[derive(Clone, Debug, Default)]
+pub struct WidgetFind {
+    pub field: crate::field::Field,
+    pub case: bool,
+    pub regex: bool,
+    /// Which match (of the runs containing one) is current.
+    pub current: usize,
+    /// Scroll to the current match at the next layout (the offsets arrive with it).
+    pub jump: bool,
+}
+
 pub struct WidgetPane {
+    /// ⌘F, while open.
+    pub find: Option<WidgetFind>,
     pub source: Source,
     /// What is drawn: `raw` with the table sorted and steadied.
     pub view: ViewNode,
@@ -81,6 +95,7 @@ impl WidgetPane {
             raw: view.clone(),
             view,
             sort: None,
+            find: None,
             mgr: Default::default(),
             follow: false,
             order: Vec::new(),
@@ -348,6 +363,16 @@ impl App {
             let Some(w) = self.widgets.get_mut(&pg.id) else { continue };
             w.max_scroll = (pg.view_height - pg.body.h).max(0.0);
             w.scroll = if w.follow { w.max_scroll } else { w.scroll.clamp(0.0, w.max_scroll) };
+            if let Some(f) = &mut w.find
+                && f.jump
+            {
+                f.jump = false;
+                if !pg.finds.is_empty() {
+                    let off = pg.finds[f.current.min(pg.finds.len() - 1)];
+                    w.scroll = (off - pg.body.h / 3.0).clamp(0.0, w.max_scroll);
+                    w.follow = false;
+                }
+            }
             let size = (pg.grid.cols, pg.grid.rows);
             if size != w.grid {
                 w.grid = size;
@@ -360,6 +385,9 @@ impl App {
 
     /// A click on a button, list item or table action in a widget pane.
     pub fn widget_click(&mut self, id: PaneId, target: &str) -> bool {
+        if let Some(act) = target.strip_prefix("__find:") {
+            return self.widget_find_click(id, act);
+        }
         if target.starts_with("__mgr_") {
             return self.manager_click(id, target);
         }
@@ -691,6 +719,78 @@ impl App {
             }
         }
         redraw
+    }
+
+    /// ⌘F in a widget pane (`Action::Search`): open the bar, or select its text.
+    pub fn open_widget_find(&mut self, id: PaneId) -> bool {
+        let Some(w) = self.widgets.get_mut(&id) else { return false };
+        match &mut w.find {
+            Some(f) => f.field.select_all(),
+            None => {
+                let mut f = WidgetFind::default();
+                f.field.select_all();
+                w.find = Some(f);
+            }
+        }
+        true
+    }
+
+    /// ↩ / ⇧↩ / ⌘G / ⇧⌘G: the next or previous match.
+    pub fn widget_find_step(&mut self, id: PaneId, delta: i32) -> bool {
+        let n = self.geometry.pane(id).map_or(0, |g| g.finds.len());
+        let Some(f) = self.widgets.get_mut(&id).and_then(|w| w.find.as_mut()) else { return false };
+        if n > 0 {
+            f.current = ((f.current as i64 + delta as i64).rem_euclid(n as i64)) as usize;
+            f.jump = true;
+        }
+        true
+    }
+
+    fn widget_find_click(&mut self, id: PaneId, act: &str) -> bool {
+        match act {
+            "next" => return self.widget_find_step(id, 1),
+            "prev" => return self.widget_find_step(id, -1),
+            "close" => {
+                if let Some(w) = self.widgets.get_mut(&id) {
+                    w.find = None;
+                }
+            }
+            "case" | "regex" => {
+                if let Some(f) = self.widgets.get_mut(&id).and_then(|w| w.find.as_mut()) {
+                    if act == "case" { f.case = !f.case } else { f.regex = !f.regex }
+                    f.current = 0;
+                    f.jump = true;
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Keys while a widget pane's find bar is open. None: not consumed.
+    pub(crate) fn widget_find_key(&mut self, id: PaneId, key: &crate::Key, text: Option<&str>, mods: &crate::Mods) -> Option<bool> {
+        use crate::Key;
+        use crate::field::Edit;
+        let f = self.widgets.get_mut(&id)?.find.as_mut()?;
+        match key {
+            Key::Escape if !mods.cmd => {
+                self.widgets.get_mut(&id)?.find = None;
+                return Some(true);
+            }
+            Key::Enter => return Some(self.widget_find_step(id, if mods.shift { -1 } else { 1 })),
+            _ => {}
+        }
+        match f.field.key(key, text, mods) {
+            Edit::Changed => {
+                f.current = 0;
+                f.jump = true;
+                Some(true)
+            }
+            Edit::Moved => Some(true),
+            // ⌘ keys go on to the keymap; the rest stays in the bar.
+            Edit::Ignored if mods.cmd => None,
+            Edit::Ignored => Some(false),
+        }
     }
 
     /// Keys in a focused widget pane: scrolling, and Esc restores a magnified pane.

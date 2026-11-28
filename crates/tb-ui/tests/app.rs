@@ -878,3 +878,51 @@ fn plugin_decorations_count_lines_in_the_block_header() {
     // The link rule is compiled for the block list (a unit test checks the spans).
     assert_eq!(a.panes[&term].ui.decorations.iter().filter(|r| r.open).count(), 1);
 }
+
+#[test]
+fn cmd_f_searches_the_visible_text_of_a_widget_pane() {
+    let dir = tmp("widgetfind");
+    let p = dir.join("lines");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(p.join("plugin.toml"), "name = \"lines\"\nversion = \"0.1.0\"\nkind = \"widget\"\ncommand = [\"python3\", \"main.py\"]\nprotocol = 1\n").unwrap();
+    std::fs::write(
+        p.join("main.py"),
+        r#"import json, sys
+def send(m): print(json.dumps(m), flush=True)
+sys.stdin.readline()
+send({"type": "hello", "protocol": 1})
+rows = ["alpha one"] + ["filler %d" % i for i in range(60)] + ["beta", "the ALPHA two"]
+send({"type": "render", "view": {"type": "col", "children": [{"type": "text", "value": r} for r in rows]}})
+for l in sys.stdin: pass
+"#,
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    a.dispatch(Action::PluginWidget(0));
+    wait(&mut a, "the plugin renders", |a| a.widgets.values().any(|w| w.view.text().contains("alpha one")));
+    relayout(&mut a);
+    let id = *a.widgets.keys().next().unwrap();
+    assert_eq!(a.focused_id(), id);
+    // ⌘F opens the bar; typing a query highlights (case-insensitively): two runs match.
+    key(&mut a, Key::Char("f".into()), Mods { cmd: true, ..Mods::default() });
+    assert!(a.widgets[&id].find.is_some());
+    for c in "alpha".chars() {
+        let s = c.to_string();
+        a.handle(InputEvent::Key { key: Key::Char(s.clone()), text: Some(s), mods: Mods::default() });
+    }
+    relayout(&mut a);
+    assert_eq!(a.geometry.pane(id).unwrap().finds.len(), 2, "{:?}", a.geometry.pane(id).unwrap().finds);
+    // ↩ goes to the next match: the pane scrolls down to "the ALPHA two".
+    assert_eq!(a.widgets[&id].scroll, 0.0);
+    key(&mut a, Key::Enter, Mods::default());
+    relayout(&mut a);
+    assert_eq!(a.widgets[&id].find.as_ref().unwrap().current, 1);
+    assert!(a.widgets[&id].scroll > 0.0, "scrolled to the second match");
+    // Esc closes the bar and the view is back to normal.
+    key(&mut a, Key::Escape, Mods::default());
+    relayout(&mut a);
+    assert!(a.widgets[&id].find.is_none());
+    assert!(a.geometry.pane(id).unwrap().finds.is_empty());
+}

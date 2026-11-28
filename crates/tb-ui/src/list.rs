@@ -120,7 +120,7 @@ enum Seg<'a> {
 /// Rows a plugin's result takes: a label row plus its view (at most 40 rows).
 fn result_rows(view: &tb_plugin::ViewNode, c: &ListCtx, cols: u16) -> f32 {
     let t = Tones::sizing();
-    let ctx = crate::viewdraw::ViewCtx { t: &t, cell: c.cell, small: c.small, scale: c.scale, pointer: (-1.0, -1.0) };
+    let ctx = crate::viewdraw::ViewCtx { t: &t, cell: c.cell, small: c.small, scale: c.scale, pointer: (-1.0, -1.0), find: None, find_cur: 0 };
     let area = Rect::new(0.0, 0.0, cols.saturating_sub(NUM_CELLS) as f32 * c.cell.width, 1.0e6);
     let h = crate::viewdraw::draw(view, area, 0.0, &ctx).height;
     1.0 + (h / c.cell.height).ceil().min(40.0)
@@ -920,7 +920,7 @@ pub(crate) fn draw(
     }
     let mut layers = vec![p.layer];
     for (area, view) in &result_views {
-        let ctx = crate::viewdraw::ViewCtx { t, cell, small: c.small, scale: sc, pointer: (-1.0, -1.0) };
+        let ctx = crate::viewdraw::ViewCtx { t, cell, small: c.small, scale: sc, pointer: (-1.0, -1.0), find: None, find_cur: 0 };
         let out = crate::viewdraw::draw(view, *area, 0.0, &ctx);
         layers.push(out.layers.into_iter().next().unwrap_or_default());
     }

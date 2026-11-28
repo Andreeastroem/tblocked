@@ -168,6 +168,9 @@ pub struct PaneGeom {
     /// A widget pane too short to show its view: drawn as just its header, with a one-line
     /// summary (`CPU 24%`) next to the title.
     pub collapsed: bool,
+    /// Widget panes with ⌘F open: where each text run containing a match starts, as an
+    /// offset into the view (px).
+    pub finds: Vec<f32>,
 }
 
 /// The block list of a pane as laid out: its scroll range and what is pinned.

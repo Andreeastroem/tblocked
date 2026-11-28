@@ -18,6 +18,7 @@ mod manager;
 mod menu;
 mod palette;
 mod viewdraw;
+mod widgetfind;
 
 use std::time::Instant;
 
@@ -333,6 +334,7 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             list: None,
             view_height: 0.0,
             collapsed: false,
+            finds: Vec::new(),
         };
         if is_widget && !g.magnify.as_ref().is_some_and(|m| m.pane == id) && strips.contains(&id) {
             // Too short for its view: just the header (the slot below stays empty).
@@ -341,8 +343,9 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             pg.body = Rect::new(pg.header.x, pg.header.y + pg.header.h, pg.header.w, 0.0);
         }
         let (content, list) = if is_widget {
-            let (hits, height) = widget_hits(app, &pg, w);
+            let (hits, height, finds) = widget_hits(app, &pg, w);
             pg.view_height = height;
+            pg.finds = finds;
             (hits, None)
         } else {
             content_hits(app, &pg, w)
@@ -456,13 +459,24 @@ fn content_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, Opti
 }
 
 /// The clickable parts of a widget pane's view, and the view's height.
-fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32) {
-    let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0) };
+fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32, Vec<f32>) {
+    let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0, Vec::new()) };
     let t = Tones::new(app);
-    let ctx = viewdraw::ViewCtx { t: &t, cell: w.cell, small: w.small, scale: w.scale, pointer: (-1.0, -1.0) };
+    // ⌘F: a bar on top, and the view highlights the matches.
+    let (bar, inner) = widgetfind::split(pg.body, wp.find.is_some(), w);
+    let matcher = wp.find.as_ref().and_then(widgetfind::matcher);
+    let ctx = viewdraw::ViewCtx {
+        t: &t,
+        cell: w.cell,
+        small: w.small,
+        scale: w.scale,
+        pointer: (-1.0, -1.0),
+        find: matcher.as_ref(),
+        find_cur: wp.find.as_ref().map_or(0, |f| f.current),
+    };
     // The plugin manager draws its list and tabs around the view.
-    let mg = (wp.source == tb_app::Source::Manager).then(|| manager::geom(pg.body, &wp.mgr.items, w));
-    let area = mg.as_ref().map_or(pg.body, |g| g.content);
+    let mg = (wp.source == tb_app::Source::Manager).then(|| manager::geom(inner, &wp.mgr.items, w));
+    let area = mg.as_ref().map_or(inner, |g| g.content);
     let out = viewdraw::draw(&wp.display_view(), area, wp.scroll, &ctx);
     let clip = area;
     let mut hits: Vec<(Rect, Hit)> = out
@@ -471,13 +485,15 @@ fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32) 
         .filter(|(r, _)| r.y + r.h > clip.y && r.y < clip.y + clip.h)
         .map(|(r, id)| (r, Hit::Widget(pg.id, id)))
         .collect();
-    let mut height = out.height;
     if let Some(g) = &mg {
         hits.extend(manager::hit_ids(g, &wp.mgr.items).into_iter().map(|(r, id)| (r, Hit::Widget(pg.id, id))));
-        // The scroll range counts the whole body, chrome included.
-        height += pg.body.h - g.content.h;
     }
-    (hits, height)
+    if let Some(b) = &bar {
+        hits.extend(widgetfind::hit_ids(b).into_iter().map(|(r, id)| (r, Hit::Widget(pg.id, id.to_string()))));
+    }
+    // The scroll range counts the whole body, chrome included.
+    let height = out.height + (pg.body.h - area.h);
+    (hits, height, out.finds)
 }
 
 fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
@@ -893,18 +909,31 @@ fn draw_pane_with_chrome(
         return pane::PaneOut { layers: vec![head], max_scroll: 0.0, screen_origin: None };
     }
     if let Some(wp) = widget {
-        let vctx = viewdraw::ViewCtx { t, cell, small, scale: s, pointer: app.pointer };
+        let win = Window { width: 0.0, height: 0.0, scale: s, cell, small };
+        let (bar, inner) = widgetfind::split(pg.body, wp.find.is_some(), &win);
+        let matcher = wp.find.as_ref().and_then(widgetfind::matcher);
+        let vctx = viewdraw::ViewCtx {
+            t,
+            cell,
+            small,
+            scale: s,
+            pointer: app.pointer,
+            find: matcher.as_ref(),
+            find_cur: wp.find.as_ref().map_or(0, |f| f.current),
+        };
         let mut layers = vec![head];
         let area = if wp.source == tb_app::Source::Manager {
-            let win = Window { width: 0.0, height: 0.0, scale: s, cell, small };
-            let g = manager::geom(pg.body, &wp.mgr.items, &win);
+            let g = manager::geom(inner, &wp.mgr.items, &win);
             layers.push(manager::draw_chrome(&g, &wp.mgr.items, wp.mgr.sel.as_deref(), wp.mgr.tab, app.pointer, t, small, s));
             g.content
         } else {
-            pg.body
+            inner
         };
         let v = viewdraw::draw(&wp.display_view(), area, wp.scroll, &vctx);
         layers.extend(v.layers);
+        if let (Some(b), Some(f)) = (&bar, &wp.find) {
+            layers.push(widgetfind::draw(b, f, v.finds.len(), app.pointer, t, small, s));
+        }
         return pane::PaneOut { layers, max_scroll: wp.max_scroll, screen_origin: None };
     }
     let area = area_of(pg, cell, small, s);

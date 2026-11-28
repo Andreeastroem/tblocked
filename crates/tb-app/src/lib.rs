@@ -661,6 +661,17 @@ impl App {
                 | Action::SelectNextBlock
                 | Action::BlockPlugin(_)
         );
+        // ⌘F, ⌘G and ⇧⌘G also work in widget, plugin and manager panes (§14.3).
+        let find_in_widget = matches!(action, Action::Search | Action::FindNext | Action::FindPrev) && self.widgets.contains_key(&self.focused_id());
+        if find_in_widget {
+            let id = self.focused_id();
+            self.overlay = None;
+            return match action {
+                Action::Search => self.open_widget_find(id),
+                Action::FindNext => self.widget_find_step(id, 1),
+                _ => self.widget_find_step(id, -1),
+            };
+        }
         if terminal_only && !self.panes.contains_key(&self.focused_id()) {
             return false;
         }
@@ -1218,6 +1229,9 @@ impl App {
         // 4. The focused pane.
         let id = self.tabs[self.active].focused;
         if self.widgets.contains_key(&id) {
+            if let Some(r) = self.widget_find_key(id, &key, text.as_deref(), &mods) {
+                return r;
+            }
             return self.widget_key(id, &key, &mods);
         }
         let home = self.home.clone();

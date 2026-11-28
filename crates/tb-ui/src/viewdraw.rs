@@ -16,6 +16,9 @@ pub(crate) struct ViewCtx<'a> {
     pub small: CellMetrics,
     pub scale: f32,
     pub pointer: (f32, f32),
+    /// ⌘F: highlight matches in text runs, and the current one more strongly.
+    pub find: Option<&'a tb_term::search::Matcher>,
+    pub find_cur: usize,
 }
 
 pub(crate) struct ViewOut {
@@ -25,6 +28,8 @@ pub(crate) struct ViewOut {
     pub hits: Vec<(Rect, String)>,
     /// Height of the whole view, for scrolling.
     pub height: f32,
+    /// With ⌘F: the start of each text run containing a match, as an offset into the view.
+    pub finds: Vec<f32>,
 }
 
 pub(crate) fn tone_color(t: &Tones, tone: Option<Tone>) -> Rgba {
@@ -49,9 +54,11 @@ pub(crate) fn draw(node: &ViewNode, area: Rect, scroll: f32, c: &ViewCtx) -> Vie
         hits: Vec::new(),
         lh: (c.small.height * 1.3).round(),
         line: (1.0 * c.scale).round().max(1.0),
+        finds: Vec::new(),
+        origin: area.y - scroll,
     };
     let h = d.node(node, area.x, area.y - scroll, area.w);
-    ViewOut { layers: vec![d.layer, d.tip], hits: d.hits, height: h }
+    ViewOut { layers: vec![d.layer, d.tip], hits: d.hits, height: h, finds: d.finds }
 }
 
 struct Drawer<'a> {
@@ -62,6 +69,9 @@ struct Drawer<'a> {
     hits: Vec<(Rect, String)>,
     lh: f32,
     line: f32,
+    finds: Vec<f32>,
+    /// The y of the top of the view's content (the area's top minus the scroll).
+    origin: f32,
 }
 
 fn cols(s: &str) -> f32 {
@@ -110,6 +120,24 @@ impl Drawer<'_> {
     }
 
     fn text(&mut self, x: f32, y: f32, s: &str, color: Rgba, max_w: f32) -> f32 {
+        // ⌘F: note every run with a match (even off screen, for the count and scrolling).
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        if let Some(m) = self.c.find {
+            m.find_spans(s, |_, a, b| spans.push((a, b)));
+        }
+        if !spans.is_empty() {
+            let current = self.finds.len() == self.c.find_cur;
+            self.finds.push(y - self.origin);
+            let on_screen = !(y + self.lh < self.area.y || y > self.area.y + self.area.h);
+            if on_screen {
+                let sw = self.sw();
+                let color = if current { self.c.t.warn.with_alpha(0.6) } else { self.c.t.warn.with_alpha(0.3) };
+                for (a, b) in spans {
+                    let r = Rect::new(x + a as f32 * sw, y + 1.0 * self.c.scale, ((b - a) as f32 * sw).max(2.0), self.lh - 2.0 * self.c.scale);
+                    self.layer.quads.push(Quad::rounded(r, color, 2.0 * self.c.scale));
+                }
+            }
+        }
         if y + self.lh < self.area.y || y > self.area.y + self.area.h {
             return x + cols(s) * self.sw();
         }
@@ -469,7 +497,7 @@ mod tests {
     }
 
     fn ctx<'a>(t: &'a Tones, pointer: (f32, f32)) -> ViewCtx<'a> {
-        ViewCtx { t, cell: CellMetrics { width: 16.0, height: 32.0 }, small: CellMetrics { width: 14.0, height: 28.0 }, scale: 2.0, pointer }
+        ViewCtx { t, cell: CellMetrics { width: 16.0, height: 32.0 }, small: CellMetrics { width: 14.0, height: 28.0 }, scale: 2.0, pointer, find: None, find_cur: 0 }
     }
 
     fn spark() -> ViewNode {
