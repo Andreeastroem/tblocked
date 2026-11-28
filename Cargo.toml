@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
+license-file = "LICENSE"
 
 [workspace.dependencies]
 tb-platform = { path = "crates/tb-platform" }
@@ -40,6 +41,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 name = "tblocked"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 publish = false
 
 [dependencies]
