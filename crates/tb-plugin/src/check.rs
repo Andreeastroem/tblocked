@@ -109,6 +109,7 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
         if !plugin.manifest.chip.is_empty() {
             check_chips(&plugin, &mut r);
         }
+        check_decorations(&plugin, &mut r);
         return r.finish();
     }
 
@@ -290,7 +291,19 @@ pub fn run(dir: &Path, soak: Duration) -> Report {
     if !plugin.manifest.chip.is_empty() {
         check_chips(&plugin, &mut r);
     }
+    check_decorations(&plugin, &mut r);
     r.finish()
+}
+
+/// Decorations are our regexes (the manifest already refused ones that don't compile).
+fn check_decorations(plugin: &Plugin, r: &mut Report) {
+    let d = &plugin.manifest.decoration;
+    if d.is_empty() {
+        return;
+    }
+    let links = d.iter().filter(|x| x.action.is_some()).count();
+    let counts = d.iter().filter(|x| x.count.is_some()).count();
+    r.add("decorations", Status::Pass, format!("{} rule(s): {links} link, {counts} counting", d.len()), vec![]);
 }
 
 /// Chips: each command is run once in the plugin's folder; it must print a line, finish

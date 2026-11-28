@@ -856,3 +856,25 @@ for line in sys.stdin:
     a.pointer_down(MouseButton::Left, Mods::default());
     assert!(a.panes[&term].ui.results.is_empty());
 }
+
+#[test]
+fn plugin_decorations_count_lines_in_the_block_header() {
+    let dir = tmp("deco");
+    let p = dir.join("errs");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        "name = \"errs\"\nversion = \"0.1.0\"\nkind = \"command\"\nprotocol = 1\n\n[[decoration]]\nregex = \"^error\"\ncount = \"error\"\ntone = \"err\"\n\n[[decoration]]\nregex = \"src/[a-z_]+\\\\.rs\"\naction = \"open\"\n",
+    )
+    .unwrap();
+    unsafe { std::env::set_var("TBLOCKED_PLUGINS_DIR", &dir) };
+    let mut a = app(None, None);
+    a.rescan_plugins();
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    let term = *a.panes.keys().next().unwrap();
+    typ(&mut a, "printf 'error: a\\nerror: b\\nfine\\nsee src/lib.rs now\\n'");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "the counts", |a| a.panes[&term].ui.deco_counts.values().any(|v| v.iter().any(|(l, _, n)| l == "error" && *n == 2)));
+    // The link rule is compiled for the block list (a unit test checks the spans).
+    assert_eq!(a.panes[&term].ui.decorations.iter().filter(|r| r.open).count(), 1);
+}

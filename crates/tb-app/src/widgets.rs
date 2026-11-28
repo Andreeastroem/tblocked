@@ -256,6 +256,22 @@ impl App {
             all.iter().filter(|p| !p.manifest.palette.is_empty() && !p.manifest.command.is_empty()).cloned().collect();
         self.rebuild_chip_sources(&all);
         self.block_plugins = all.iter().filter(|p| p.manifest.block_action.is_some() && !p.manifest.command.is_empty()).cloned().collect();
+        self.deco_rules = std::sync::Arc::new(
+            all.iter()
+                .flat_map(|p| p.manifest.decoration.iter().map(move |d| (p, d)))
+                .filter_map(|(p, d)| {
+                    let q = tb_term::search::Query { text: d.regex.clone(), case: true, regex: true };
+                    let matcher = tb_term::search::Matcher::new(&q).ok().flatten()?;
+                    Some(crate::view::DecoRule {
+                        plugin: p.manifest.name.clone(),
+                        matcher: std::sync::Arc::new(matcher),
+                        open: d.action.is_some(),
+                        count: d.count.clone(),
+                        tone: d.tone,
+                    })
+                })
+                .collect(),
+        );
         self.sync_block_actions();
         self.plugin_widgets =
             all.into_iter().filter(|p| p.manifest.kind == ManifestKind::Widget && !p.manifest.command.is_empty()).collect();

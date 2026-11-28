@@ -183,6 +183,23 @@ pub enum ScrollTarget {
     Line(u64, i32),
 }
 
+/// A plugin's decoration rule, compiled (FEATURES §8.4): matches become links and/or
+/// matching lines are counted in the block header.
+#[derive(Clone)]
+pub struct DecoRule {
+    pub plugin: String,
+    pub matcher: std::sync::Arc<tb_term::search::Matcher>,
+    pub open: bool,
+    pub count: Option<String>,
+    pub tone: Option<tb_plugin::Tone>,
+}
+
+impl std::fmt::Debug for DecoRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecoRule").field("plugin", &self.plugin).field("open", &self.open).field("count", &self.count).finish()
+    }
+}
+
 /// What a plugin's block action answered, shown under the block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockResult {
@@ -204,6 +221,10 @@ pub struct PaneUi {
     pub block_actions: Vec<BlockActionDef>,
     /// Plugin results shown under blocks.
     pub results: HashMap<u64, BlockResult>,
+    /// Decoration rules of the enabled plugins.
+    pub decorations: std::sync::Arc<Vec<DecoRule>>,
+    /// Per finished block: (label, tone, lines matched) for each counting rule that matched.
+    pub deco_counts: HashMap<u64, Vec<(String, tb_plugin::Tone, usize)>>,
     /// Fold long outputs automatically (⇧⌘., the header toggle).
     pub auto_fold: bool,
     pub blocks: HashMap<u64, BlockUi>,
@@ -221,6 +242,8 @@ impl Default for PaneUi {
         PaneUi {
             block_actions: Vec::new(),
             results: HashMap::new(),
+            decorations: Default::default(),
+            deco_counts: HashMap::new(),
             auto_fold: true,
             blocks: HashMap::new(),
             selected: None,
@@ -294,6 +317,9 @@ impl PaneUi {
     pub fn prune(&mut self, s: &Session) {
         if self.results.len() > 0 && self.results.keys().any(|id| !s.blocks.iter().any(|b| b.id == *id)) {
             self.results.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));
+        }
+        if self.deco_counts.len() > s.blocks.len() {
+            self.deco_counts.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));
         }
         if self.blocks.len() > s.blocks.len() {
             self.blocks.retain(|id, _| s.blocks.iter().any(|b| b.id == *id));

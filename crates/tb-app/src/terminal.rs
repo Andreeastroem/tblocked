@@ -718,6 +718,36 @@ impl TerminalPane {
         self.term().session.set_limits(limits);
     }
 
+    /// Count, for each finished block not counted yet, the lines the plugins' counting rules
+    /// match (the header shows "2 errors"). At most 50,000 lines per block are scanned.
+    pub fn update_decoration_counts(&mut self) {
+        let rules: Vec<_> = self.ui.decorations.iter().filter(|r| r.count.is_some()).cloned().collect();
+        if rules.is_empty() {
+            return;
+        }
+        let shared = self.shared.clone();
+        let t = shared.lock().unwrap();
+        for b in t.session.blocks.iter().filter(|b| !b.live) {
+            if self.ui.deco_counts.contains_key(&b.id) {
+                continue;
+            }
+            let n = b.out.len().min(50_000);
+            let mut found = Vec::new();
+            for r in &rules {
+                let mut count = 0usize;
+                for i in 0..n {
+                    let mut hit = false;
+                    r.matcher.find_spans(b.out.line_text(i), |_, _, _| hit = true);
+                    count += hit as usize;
+                }
+                if count > 0 {
+                    found.push((r.count.clone().unwrap_or_default(), r.tone.unwrap_or(tb_plugin::Tone::Warn), count));
+                }
+            }
+            self.ui.deco_counts.insert(b.id, found);
+        }
+    }
+
     /// Collect what the IO thread changed.
     pub fn poll(&mut self) -> Polled {
         let mut out = Polled::default();

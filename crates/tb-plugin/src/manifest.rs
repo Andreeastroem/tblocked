@@ -240,6 +240,14 @@ impl Manifest {
                 bad(&format!("chip[{i}].label"), "empty label".into(), "a short name, shown as the chip's tooltip and in the manager");
             }
         }
+        for (i, d) in self.decoration.iter().enumerate() {
+            if d.action.is_none() && d.count.is_none() {
+                bad(&format!("decoration[{i}]"), "does nothing".into(), r#"add action = "open" (matches become links) and/or count = "error" (a count in the block header)"#);
+            }
+            if d.count.as_deref().is_some_and(|c| c.trim().is_empty()) {
+                bad(&format!("decoration[{i}].count"), "empty label".into(), r#"a word for the header badge, e.g. count = "error" shows "2 errors""#);
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         for (i, e) in self.palette.iter().enumerate() {
             if !ids.insert(&e.id) {

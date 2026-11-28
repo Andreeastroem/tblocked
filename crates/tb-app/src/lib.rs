@@ -173,6 +173,7 @@ pub struct App {
     pub palette_plugins: Vec<tb_plugin::manifest::Plugin>,
     /// Enabled plugins with a `[block_action]` (the buttons on blocks).
     pub block_plugins: Vec<tb_plugin::manifest::Plugin>,
+    deco_rules: std::sync::Arc<Vec<view::DecoRule>>,
     /// Layout templates (from `[layouts.*]`), in name order.
     pub layouts: Vec<layouts::LayoutDef>,
     layout_undo: Option<layouts::LayoutDef>,
@@ -335,6 +336,7 @@ impl App {
             plugin_widgets: Vec::new(),
             palette_plugins: Vec::new(),
             block_plugins: Vec::new(),
+            deco_rules: Default::default(),
             invocations: Vec::new(),
             layouts: Vec::new(),
             layout_undo: None,
@@ -1512,6 +1514,9 @@ impl App {
         }
         for id in chip_panes {
             self.refresh_chips(id);
+        }
+        for p in self.panes.values_mut() {
+            p.update_decoration_counts();
         }
         redraw |= self.drain_chips();
         if let Some(path) = hist

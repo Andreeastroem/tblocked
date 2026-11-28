@@ -234,12 +234,20 @@ fn link_matcher() -> &'static Matcher {
 }
 
 /// Links in a line (FEATURES §3, §8.4): URLs and `path:line[:col]`.
-pub(crate) fn links_in(s: &str) -> Vec<Link> {
-    if !s.contains(':') {
-        return Vec::new();
-    }
+pub(crate) fn links_in(s: &str, rules: &[tb_app::view::DecoRule]) -> Vec<Link> {
     let mut v = Vec::new();
-    link_matcher().find_spans(s, |r, a, b| v.push(Link { start: a, end: b, text: s[r].to_string() }));
+    if s.contains(':') {
+        link_matcher().find_spans(s, |r, a, b| v.push(Link { start: a, end: b, text: s[r].to_string() }));
+    }
+    // Plugin decoration rules with `action = "open"` add links (not over an existing one).
+    for rule in rules.iter().filter(|r| r.open) {
+        rule.matcher.find_spans(s, |r, a, b| {
+            if !v.iter().any(|l| a < l.end && b > l.start) {
+                v.push(Link { start: a, end: b, text: s[r].to_string() });
+            }
+        });
+    }
+    v.sort_by_key(|l| l.start);
     v
 }
 
@@ -443,7 +451,7 @@ fn emit(
     let line_row = |p: &mut Plan, line: usize, y: f32, cols: u16, numbered: bool| {
         // Search highlights win over links (FEATURES §14.4).
         let has_matches = results.is_some_and(|r| !r.on_line(b.id, line as i32).is_empty());
-        let links = if has_matches { Vec::new() } else { links_in(out.line_text(line)) };
+        let links = if has_matches { Vec::new() } else { links_in(out.line_text(line), &p_ui.decorations) };
         let xb = list.x + if numbered { NUM_CELLS as f32 * c.cell.width } else { 0.0 };
         for l in &links {
             for rect in cell_rects(l.start, l.end, cols, y, xb, c.cell) {
@@ -677,6 +685,13 @@ fn draw_header(p: &mut Painter, b: &Block, ui: &PaneUi, x0: f32, y: f32, max_x: 
         let n = b.out.len() + b.out.dropped().map_or(0, |(d, _)| d as usize);
         if n > 0 && !b.live {
             parts.push((format!("{n} line{}", if n == 1 { "" } else { "s" }), t.dim));
+        }
+    }
+    // Counts from plugins' decoration rules ("2 errors").
+    if let Some(counts) = ui.deco_counts.get(&b.id) {
+        for (label, tone, n) in counts {
+            let plural = if *n == 1 || label.ends_with('s') { "" } else { "s" };
+            parts.push((format!("{n} {label}{plural}"), crate::viewdraw::tone_color(t, Some(*tone))));
         }
     }
     if let Some(n) = ui.search.results.as_ref().filter(|_| ui.search.active()).and_then(|r| r.per_block.get(&b.id)) {
@@ -970,4 +985,32 @@ pub(crate) fn draw(
 
 fn p_line(s: f32) -> f32 {
     (1.0 * s).round().max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(re: &str) -> tb_app::view::DecoRule {
+        let q = Query { text: re.into(), case: true, regex: true };
+        tb_app::view::DecoRule {
+            plugin: "p".into(),
+            matcher: std::sync::Arc::new(Matcher::new(&q).unwrap().unwrap()),
+            open: true,
+            count: None,
+            tone: None,
+        }
+    }
+
+    #[test]
+    fn decoration_rules_add_links_but_not_over_built_in_ones() {
+        let rules = [rule(r"\bsrc/[a-z_]+\.rs\b")];
+        // `src/lib.rs` alone is only found by the rule; `src/lib.rs:3` is the built-in link.
+        let l = links_in("see src/lib.rs now", &rules);
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].start, l[0].end, l[0].text.as_str()), (4, 14, "src/lib.rs"));
+        let l = links_in("at src/lib.rs:3 and src/main.rs", &rules);
+        assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["src/lib.rs:3", "src/main.rs"]);
+        assert!(links_in("nothing here", &rules).is_empty());
+    }
 }

@@ -364,6 +364,10 @@ impl App {
             .collect();
         for p in self.panes.values_mut() {
             p.ui.block_actions = defs.clone();
+            if !std::sync::Arc::ptr_eq(&p.ui.decorations, &self.deco_rules) {
+                p.ui.decorations = self.deco_rules.clone();
+                p.ui.deco_counts.clear(); // recounted with the new rules
+            }
         }
     }
 
@@ -418,7 +422,8 @@ impl App {
             tb_platform::open::open_url(text);
             return true;
         }
-        let Some((path, line, col)) = parse_location(text) else { return false };
+        // A decoration may match just a path: open it at the top.
+        let Some((path, line, col)) = parse_location(text).or(Some((text, 1, None))) else { return false };
         let Some(p) = self.panes.get(&id) else { return false };
         let base = {
             let t = p.term();

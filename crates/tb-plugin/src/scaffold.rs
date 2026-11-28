@@ -166,6 +166,13 @@ one JSON object per line, UTF-8. **stdout carries protocol messages only. Log to
 - `{"type":"open_url","url":"…"}`: needs `permissions.open_url = true`.
 - `{"type":"choices","items":[{"label":"…","value":"…"?,"hint":"…"?}]}`: the answer to a palette entry whose label ends in "…" (see below).
 
+## Decorations (`[[decoration]]` in `plugin.toml`: `regex`, `action`, `count`, `tone`)
+tblocked applies these itself to the output of finished blocks (no process). `action = "open"`: matches of `regex` become links; a click
+opens the matched text in vim (`path`, `path:line` or `path:line:col`, relative to the block's directory; URLs open in the browser).
+`count = "error"`: the block header shows how many output lines match, e.g. "2 errors" (`tone`: dim accent accent2 ok warn err; default
+warn). A rule needs `action`, `count` or both. Regexes are Rust-regex syntax, matched per line; while a search is active, lines with
+search matches show no links. At most 50,000 lines per block are counted.
+
 ## Block actions (`kind = "block-action"` with `[block_action]`: `label`, `when`)
 A button with your `label` appears on finished blocks that match `when` (`always`, `exit_nonzero`, `output_is_json`: the output starts
 with `{`/`[` and ends with `}`/`]`). Clicking it (or the palette's "Block: <label>", or the action `block_action_<n>`) starts your process,
