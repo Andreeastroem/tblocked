@@ -40,6 +40,21 @@ pub enum Key {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseKind {
+    Press(MouseButton),
+    Release(MouseButton),
+    /// Pointer moved; `Some` while a button is held.
+    Move(Option<MouseButton>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputEvent {
     Key {
@@ -49,7 +64,10 @@ pub enum InputEvent {
         mods: Mods,
     },
     Paste(String),
-    /// Wheel/trackpad scroll in lines (positive = towards history).
-    Scroll(f32),
+    /// Wheel/trackpad scroll in lines (positive = towards history), and the cell under
+    /// the pointer on the live terminal screen, if any.
+    Scroll { lines: f32, cell: Option<(u16, u16)>, mods: Mods },
+    /// A mouse event over the live terminal screen (`cell` = column, row), or outside it.
+    Mouse { kind: MouseKind, cell: Option<(u16, u16)>, mods: Mods },
     Focus(bool),
 }

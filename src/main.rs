@@ -4,7 +4,10 @@
 //! until input, PTY output or a timer needs it.
 //!
 //! Measurement flags (ARCHITECTURE §15.2):
-//!   --run <cmd>         type `cmd` + Enter into the shell once it has started
+//!   --run <cmd>         run `cmd` once the shell is ready (through the submit protocol);
+//!                       repeat for several commands, one block each
+//!   --type <text>       once the shell is idle, type `text` into the editor (\t = Tab,
+//!                       \n = ↩); for visual checks of the editor
 //!   --exit-after <secs> quit by itself after that long
 //!   --stats             print counters as one JSON line on stdout at exit
 //!   --snapshot <png>    at exit, render the last frame offscreen into a PNG
@@ -15,23 +18,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tb_app::{App, AppOptions, InputEvent, Key, Mods};
+use tb_app::{App, AppOptions, InputEvent, Key, Mods, MouseButton, MouseKind};
 use tb_render::Renderer;
 use tb_ui::{Layout, Theme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::MouseButton as WButton;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, ModifiersKeyState, ModifiersState, NamedKey};
 use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS};
 use winit::window::{Window, WindowId};
 
 const FONT_PT: f32 = 13.0;
-const SCROLLBACK: usize = 10_000;
+/// Frame cap while output streams (ARCHITECTURE §9.4, `max_fps` = 60 until config lands).
+const FRAME_MIN: Duration = Duration::from_micros(16_667);
 
 #[derive(Default)]
 struct Args {
-    run: Option<String>,
+    run: Vec<String>,
+    typed: Option<String>,
     exit_after: Option<Duration>,
     stats: bool,
     snapshot: Option<std::path::PathBuf>,
@@ -42,7 +48,8 @@ fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--run" => args.run = Some(it.next().ok_or("--run needs a command")?),
+            "--run" => args.run.push(it.next().ok_or("--run needs a command")?),
+            "--type" => args.typed = Some(it.next().ok_or("--type needs text")?),
             "--exit-after" => {
                 let s: f64 = it.next().ok_or("--exit-after needs seconds")?.parse().map_err(|_| "bad seconds")?;
                 args.exit_after = Some(Duration::from_secs_f64(s));
@@ -50,7 +57,9 @@ fn parse_args() -> Result<Args, String> {
             "--stats" => args.stats = true,
             "--snapshot" => args.snapshot = Some(it.next().ok_or("--snapshot needs a path")?.into()),
             "-h" | "--help" => {
-                println!("usage: tblocked [--run <cmd>] [--exit-after <secs>] [--stats] [--snapshot <png>]");
+                println!(
+                    "usage: tblocked [--run <cmd>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
+                );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -69,6 +78,29 @@ struct Running {
     app: App,
     layout: Layout,
     theme: Theme,
+    /// Where the live terminal screen was drawn last frame (for mouse reporting).
+    screen_origin: Option<(f32, f32)>,
+    pointer: (f32, f32),
+    held: Option<MouseButton>,
+}
+
+impl Running {
+    /// The terminal cell under the pointer, if it is over the live screen.
+    fn cell_at_pointer(&self) -> Option<(u16, u16)> {
+        let (ox, oy) = self.screen_origin?;
+        let m = self.renderer.cell_metrics();
+        let (x, y) = self.pointer;
+        let (col, row) = ((x - ox) / m.width, (y - oy) / m.height);
+        let g = self.layout.grid;
+        (col >= 0.0 && row >= 0.0 && (col as u16) < g.cols && (row as u16) < g.rows).then_some((col as u16, row as u16))
+    }
+
+    fn frame(&mut self) -> tb_scene::Scene {
+        let frame = tb_ui::build(&self.app, &self.layout, &self.theme);
+        self.app.pane.max_scroll = frame.max_scroll;
+        self.screen_origin = frame.screen_origin;
+        frame.scene
+    }
 }
 
 struct Main {
@@ -79,7 +111,6 @@ struct Main {
     running: Option<Running>,
     started: Instant,
     exit_at: Option<Instant>,
-    run_sent: bool,
     exiting: bool,
     mods: ModifiersState,
     lalt: bool,
@@ -87,13 +118,25 @@ struct Main {
     wakes: Arc<AtomicU64>,
     redraw_requests: u64,
     event_loop_wakeups: u64,
+    /// The window is fully hidden: build no frames (macOS presents nothing anyway).
+    occluded: bool,
+    last_frame: Option<Instant>,
+    /// A redraw held back by the frame cap.
+    redraw_at: Option<Instant>,
 }
 
 impl Main {
     fn request_redraw(&mut self) {
-        if let Some(r) = &self.running {
-            r.window.request_redraw();
-            self.redraw_requests += 1;
+        let Some(r) = &self.running else { return };
+        self.redraw_requests += 1;
+        if self.occluded {
+            return;
+        }
+        match self.last_frame {
+            Some(t) if t.elapsed() < FRAME_MIN => {
+                self.redraw_at.get_or_insert(t + FRAME_MIN);
+            }
+            _ => r.window.request_redraw(),
         }
     }
 
@@ -109,23 +152,30 @@ impl Main {
         if !self.args.stats {
             return;
         }
-        let (frames, bytes, io_wakes) = match &self.running {
-            Some(r) => (
-                r.renderer.frames,
-                r.app.counters.bytes_read.load(Ordering::Relaxed),
-                r.app.counters.io_wakes.load(Ordering::Relaxed),
-            ),
-            None => (0, 0, 0),
+        let (frames, bytes, io_wakes, blocks, frozen) = match &self.running {
+            Some(r) => {
+                let t = r.app.pane.term();
+                (
+                    r.renderer.frames,
+                    r.app.counters.bytes_read.load(Ordering::Relaxed),
+                    r.app.counters.io_wakes.load(Ordering::Relaxed),
+                    t.session.blocks.len(),
+                    t.session.frozen_heap_bytes(),
+                )
+            }
+            None => (0, 0, 0, 0, 0),
         };
         println!(
-            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"pty_bytes\":{}}}",
+            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"pty_bytes\":{},\"blocks\":{},\"frozen_bytes\":{}}}",
             self.started.elapsed().as_secs_f64(),
             frames,
             self.redraw_requests,
             self.wakes.load(Ordering::Relaxed),
             io_wakes,
             self.event_loop_wakeups,
-            bytes
+            bytes,
+            blocks,
+            frozen
         );
     }
 
@@ -141,7 +191,7 @@ impl Main {
 
     fn write_snapshot(&mut self) {
         let (Some(path), Some(r)) = (self.args.snapshot.clone(), &mut self.running) else { return };
-        let scene = tb_ui::build_scene(&r.app, &r.layout, &r.theme, r.renderer.cell_metrics());
+        let scene = r.frame();
         match r.renderer.snapshot(&scene) {
             Ok((w, h, rgba)) => {
                 if let Err(e) = std::fs::write(&path, png::encode_rgba(w, h, &rgba)) {
@@ -205,6 +255,12 @@ impl ApplicationHandler<Wake> for Main {
         self.event_loop_wakeups += 1;
         if let StartCause::ResumeTimeReached { .. } = cause {
             let now = Instant::now();
+            if self.redraw_at.is_some_and(|t| now >= t) {
+                self.redraw_at = None;
+                if let Some(r) = &self.running {
+                    r.window.request_redraw();
+                }
+            }
             if self.exit_at.is_some_and(|t| now >= t) {
                 self.exit(el);
                 return;
@@ -256,7 +312,7 @@ impl ApplicationHandler<Wake> for Main {
                 let _ = proxy.send_event(Wake);
             }
         });
-        let app = match App::new(AppOptions { grid: layout.grid, scrollback: SCROLLBACK }, self.io.clone(), waker) {
+        let mut app = match App::new(AppOptions { grid: layout.grid }, self.io.clone(), waker) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("tblocked: cannot start the shell: {e}");
@@ -265,7 +321,20 @@ impl ApplicationHandler<Wake> for Main {
             }
         };
         log::info!("shell pid {}", app.pane.shell_pid());
-        self.running = Some(Running { window, renderer, app, layout, theme: Theme::default() });
+        for cmd in &self.args.run {
+            // Queued: one per prompt, starting at the shell's first.
+            app.run_command(cmd);
+        }
+        self.running = Some(Running {
+            window,
+            renderer,
+            app,
+            layout,
+            theme: Theme::default(),
+            screen_origin: None,
+            pointer: (0.0, 0.0),
+            held: None,
+        });
         self.request_redraw();
     }
 
@@ -279,13 +348,18 @@ impl ApplicationHandler<Wake> for Main {
             self.exit(el);
             return;
         }
-        if !self.run_sent
-            && dirty
-            && let Some(cmd) = self.args.run.clone()
+        if r.app.idle_at_prompt()
+            && let Some(text) = self.args.typed.take()
         {
-            // The shell has produced output (its first prompt): type the command.
-            self.run_sent = true;
-            r.app.write_pty(format!("{cmd}\r").as_bytes());
+            for c in text.chars() {
+                let key = match c {
+                    '\t' => Key::Tab,
+                    '\n' => Key::Enter,
+                    c => Key::Char(c.to_string()),
+                };
+                r.app.handle(InputEvent::Key { key, text: Some(c.to_string()), mods: Mods::default() });
+            }
+            self.request_redraw();
         }
         if dirty {
             self.request_redraw();
@@ -311,9 +385,20 @@ impl ApplicationHandler<Wake> for Main {
                 self.relayout();
                 self.request_redraw();
             }
+            WindowEvent::Occluded(o) => {
+                self.occluded = o;
+                if !o {
+                    self.request_redraw();
+                }
+            }
             WindowEvent::RedrawRequested => {
+                if self.occluded {
+                    return;
+                }
+                self.last_frame = Some(Instant::now());
+                self.redraw_at = None;
                 let Some(r) = &mut self.running else { return };
-                let scene = tb_ui::build_scene(&r.app, &r.layout, &r.theme, r.renderer.cell_metrics());
+                let scene = r.frame();
                 r.window.pre_present_notify();
                 if let Err(e) = r.renderer.render(&scene) {
                     log::error!("render: {e}");
@@ -336,29 +421,63 @@ impl ApplicationHandler<Wake> for Main {
                 }
                 let mods = self.mods();
                 let key = map_key(&event);
+                if mods.cmd && matches!(&key, Key::Char(c) if c.eq_ignore_ascii_case("q")) {
+                    self.exit(el);
+                    return;
+                }
                 let Some(r) = &mut self.running else { return };
-                let input = if mods.cmd {
-                    match &key {
-                        Key::Char(c) if c == "v" => match tb_platform::clipboard::get_text() {
-                            Some(text) => InputEvent::Paste(text),
-                            None => return,
-                        },
-                        _ => return,
-                    }
-                } else {
-                    InputEvent::Key { key, text: event.text.as_ref().map(|t| t.to_string()), mods }
-                };
+                let input = InputEvent::Key { key, text: event.text.as_ref().map(|t| t.to_string()), mods };
                 if r.app.handle(input) {
                     self.request_redraw();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let mods = self.mods();
                 let Some(r) = &mut self.running else { return };
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / r.renderer.cell_metrics().height,
                 };
-                if r.app.handle(InputEvent::Scroll(lines)) {
+                let cell = r.cell_at_pointer();
+                if r.app.handle(InputEvent::Scroll { lines, cell, mods }) {
+                    self.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let mods = self.mods();
+                let Some(r) = &mut self.running else { return };
+                let before = r.cell_at_pointer();
+                r.pointer = (position.x as f32, position.y as f32);
+                let cell = r.cell_at_pointer();
+                // Only report when the pointer moves to another cell.
+                if cell != before && cell.is_some() {
+                    let kind = MouseKind::Move(r.held);
+                    if r.app.handle(InputEvent::Mouse { kind, cell, mods }) {
+                        self.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let mods = self.mods();
+                let Some(r) = &mut self.running else { return };
+                let button = match button {
+                    WButton::Left => MouseButton::Left,
+                    WButton::Middle => MouseButton::Middle,
+                    WButton::Right => MouseButton::Right,
+                    _ => return,
+                };
+                let kind = match state {
+                    ElementState::Pressed => {
+                        r.held = Some(button);
+                        MouseKind::Press(button)
+                    }
+                    ElementState::Released => {
+                        r.held = None;
+                        MouseKind::Release(button)
+                    }
+                };
+                let cell = r.cell_at_pointer();
+                if r.app.handle(InputEvent::Mouse { kind, cell, mods }) {
                     self.request_redraw();
                 }
             }
@@ -368,10 +487,7 @@ impl ApplicationHandler<Wake> for Main {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let timer = self.running.as_ref().and_then(|r| r.app.next_deadline());
-        let next = match (timer, self.exit_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let next = [timer, self.exit_at, self.redraw_at].into_iter().flatten().min();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -422,6 +538,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    tb_ui::set_clock(tb_platform::time::local_hms);
     let started = Instant::now();
     let mut main = Main {
         exit_at: args.exit_after.map(|d| started + d),
@@ -431,7 +548,6 @@ fn main() {
         io,
         running: None,
         started,
-        run_sent: false,
         exiting: false,
         mods: ModifiersState::empty(),
         lalt: false,
@@ -439,6 +555,9 @@ fn main() {
         wakes: Arc::new(AtomicU64::new(0)),
         redraw_requests: 0,
         event_loop_wakeups: 0,
+        occluded: false,
+        last_frame: None,
+        redraw_at: None,
     };
     if let Err(e) = event_loop.run_app(&mut main) {
         eprintln!("tblocked: {e}");

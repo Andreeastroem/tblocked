@@ -8,4 +8,4 @@ publish = false
 tb-app.workspace = true
 tb-scene.workspace = true
 tb-term.workspace = true
-alacritty_terminal.workspace = true
+unicode-width.workspace = true

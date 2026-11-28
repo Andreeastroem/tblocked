@@ -2,14 +2,14 @@
 
 A personal, native terminal emulator in **Rust**: block-based like Warp, with widget panes and keybindings like Wave Terminal, glassy and themeable, extensible through agent-written plugins, and **lean on RAM, CPU and GPU**.
 
-**Status:** design phase done. Architecture in `ARCHITECTURE.md` (agreed 2026-11-28). **Phase 0 (skeleton + baseline) built on branch `phase-0`**; baseline numbers in ARCHITECTURE §15.3 (135 MB idle accepted for now; ~78 MB of it is wgpu's Metal presentation cost, to revisit). Next: Phase 1.
+**Status:** design phase done. Architecture in `ARCHITECTURE.md` (agreed 2026-11-28). **Phase 0 (skeleton + baseline) built on branch `phase-0`**; baseline numbers in ARCHITECTURE §15.3 (135 MB idle accepted for now; ~78 MB of it is wgpu's Metal presentation cost, to revisit). **Phase 1 (blocks, shell integration, editor) built on branch `phase-1`**; numbers in ARCHITECTURE §15.4. Next: Phase 2.
 
 ## Key files
 - `FEATURES.md`: **the spec, the source of truth for what to build.** Status markers: ✅ decided · ☑️ accepted (shown in a demo, no objection) · 🟡 proposed · ❓ open · ❌ rejected.
 - `ARCHITECTURE.md`: how to build it: crates, data model, blocks vs emulation, shell bootstrap, input routing, rendering, threads, plugin host, measurement plan, phasing. 🟡 until approved.
 - `HANDOVER.md`: the reference demo and its caveats, technical risks, suggested phasing, first steps for the architecture work.
 - `demos/07-tblocked.html`: **the integrated reference demo**, every agreed feature in one app. Use it for look, feel and interactions; the § button in its rail labels regions with their FEATURES section. It is generated from `demos/src-07/` (`python3 demos/src-07/build.py demos`), so edit the parts there. The browser reserves some ⌘ keys, so the demo also accepts ⌥; the real keybindings are in FEATURES §12.
-- Code: a cargo workspace (`crates/tb-*`, binary in `src/main.rs`). `cargo run` starts the terminal; `cargo test --workspace`; `scripts/measure.sh` records resource numbers into `bench/results.md`. `tblocked --run <cmd> --exit-after <s> --stats --snapshot <png>` drives the app headlessly-ish for measurements and visual checks.
+- Code: a cargo workspace (`crates/tb-*`, binary in `src/main.rs`). `cargo run` starts the terminal; `cargo test --workspace` (includes a real-zsh end-to-end test in `crates/tb-shell/tests/zsh.rs`); `scripts/measure.sh` records resource numbers into `bench/results.md`. `tblocked --run <cmd>… --type <text> --exit-after <s> --stats --snapshot <png>` drives the app headlessly-ish for measurements and visual checks (`--run` repeats, one block each; `--type` feeds keys to the editor once the shell is idle). With the screen locked the window is occluded: snapshots still work, but no frames are presented, so graphics memory is not representative.
 - `demos/archive/`: demos 01–06, the earlier topic deep-dives (historical, partly superseded).
 
 ## Working with this user

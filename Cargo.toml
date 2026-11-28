@@ -10,6 +10,8 @@ edition = "2024"
 tb-platform = { path = "crates/tb-platform" }
 tb-io = { path = "crates/tb-io" }
 tb-term = { path = "crates/tb-term" }
+tb-shell = { path = "crates/tb-shell" }
+tb-editor = { path = "crates/tb-editor" }
 tb-scene = { path = "crates/tb-scene" }
 tb-render = { path = "crates/tb-render" }
 tb-app = { path = "crates/tb-app" }
@@ -24,6 +26,9 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 log = "0.4"
 memmap2 = "0.9"
+libc = "0.2"
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
 
 [package]
 name = "tblocked"

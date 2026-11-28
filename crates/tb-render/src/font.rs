@@ -1,7 +1,9 @@
 //! Monospace glyphs for the cell grid (ARCHITECTURE §9.5): system font files are
 //! memory-mapped (only touched pages count toward RSS), rasterized with swash, and packed
-//! into one R8 atlas. Phase 0 has a fixed fallback chain: SF Mono, then Menlo.
-//! Shaping and wider fallback (cosmic-text) arrive with the editor in Phase 1.
+//! into one R8 atlas. Fixed chain: SF Mono, then Menlo; then, opened only the first time
+//! a character is missing from those, Apple Symbols, Hiragino Sans GB (CJK) and Arial
+//! Unicode. Shaping (ligatures, complex scripts) is not done yet; colour emoji need the
+//! RGBA atlas (ARCHITECTURE §9.5).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -71,6 +73,22 @@ pub struct Fonts {
     pub baseline: f32,
     cache: HashMap<(char, FontStyle), Option<GlyphEntry>>,
     pub atlas: Atlas,
+    /// Fallback faces, opened on first miss (`None` = not tried yet).
+    fallback: Vec<Option<Option<FaceFile>>>,
+}
+
+const FALLBACK: &[(&str, usize)] = &[
+    ("/System/Library/Fonts/Apple Symbols.ttf", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
+];
+
+fn open_face(path: &str, index: usize, style: FaceStyle, variable_weight: bool) -> Option<FaceFile> {
+    let file = File::open(path).ok()?;
+    // SAFETY: system font files are not modified while we run.
+    let data = unsafe { Mmap::map(&file) }.ok()?;
+    let face = FaceFile { data, index, variable_weight, style };
+    face.font().is_some().then_some(face)
 }
 
 const CANDIDATES: &[(&str, usize, FaceStyle, bool)] = &[
@@ -86,13 +104,7 @@ impl Fonts {
     pub fn new(size_pt: f32, scale: f32) -> Result<Fonts, String> {
         let mut faces = Vec::new();
         for &(path, index, style, variable_weight) in CANDIDATES {
-            let Ok(file) = File::open(path) else { continue };
-            // SAFETY: system font files are not modified while we run.
-            let Ok(data) = (unsafe { Mmap::map(&file) }) else { continue };
-            let face = FaceFile { data, index, variable_weight, style };
-            if face.font().is_some() {
-                faces.push(face);
-            }
+            faces.extend(open_face(path, index, style, variable_weight));
         }
         if faces.is_empty() {
             return Err("no usable monospace font found (SF Mono or Menlo)".into());
@@ -115,6 +127,7 @@ impl Fonts {
             baseline,
             cache: HashMap::new(),
             atlas: Atlas::new(1024),
+            fallback: FALLBACK.iter().map(|_| None).collect(),
         })
     }
 
@@ -143,12 +156,33 @@ impl Fonts {
             .filter(|&i| self.faces[i].style.serves(style))
             .chain((0..self.faces.len()).filter(|&i| !self.faces[i].style.serves(style)));
         for i in order {
-            let face = &self.faces[i];
+            if self.faces[i].font()?.charmap().map(ch) != 0 {
+                return self.rasterize_with(i, None, ch, style);
+            }
+        }
+        for k in 0..FALLBACK.len() {
+            let slot = &mut self.fallback[k];
+            if slot.is_none() {
+                let (path, index) = FALLBACK[k];
+                *slot = Some(open_face(path, index, FaceStyle::Regular, false));
+            }
+            if let Some(Some(face)) = &self.fallback[k]
+                && face.font()?.charmap().map(ch) != 0
+            {
+                return self.rasterize_with(usize::MAX, Some(k), ch, style);
+            }
+        }
+        None
+    }
+
+    fn rasterize_with(&mut self, primary: usize, fallback: Option<usize>, ch: char, style: FontStyle) -> Option<GlyphEntry> {
+        {
+            let face = match fallback {
+                Some(k) => self.fallback[k].as_ref()?.as_ref()?,
+                None => &self.faces[primary],
+            };
             let font = face.font()?;
             let gid: GlyphId = font.charmap().map(ch);
-            if gid == 0 {
-                continue;
-            }
             let weight = if style.bold { 700.0 } else { 400.0 };
             let vars: &[(&str, f32)] = if face.variable_weight { &[("wght", weight)] } else { &[] };
             let mut scaler = self.ctx.builder(font).size(self.px).hint(true).variations(vars.iter().copied()).build();
@@ -160,15 +194,14 @@ impl Fonts {
             let (x, y) = self.atlas.alloc(w, h)?;
             self.atlas.write(x, y, w, h, &image.data);
             let size = self.atlas.size as f32;
-            return Some(GlyphEntry {
+            Some(GlyphEntry {
                 uv: [x as f32 / size, y as f32 / size, (x + w) as f32 / size, (y + h) as f32 / size],
                 left: image.placement.left as f32,
                 top: image.placement.top as f32,
                 width: w as f32,
                 height: h as f32,
-            });
+            })
         }
-        None
     }
 }
 
@@ -240,5 +273,7 @@ mod tests {
         assert!(f.glyph(' ', FontStyle::default()).is_none());
         assert!(f.glyph('A', FontStyle { bold: true, italic: false }).is_some());
         assert!(f.glyph('─', FontStyle::default()).is_some(), "box drawing");
+        assert!(f.glyph('⎇', FontStyle::default()).is_some(), "symbol fallback");
+        assert!(f.glyph('世', FontStyle::default()).is_some(), "CJK fallback");
     }
 }

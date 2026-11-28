@@ -78,11 +78,24 @@ pub struct Panel {
     pub border_width: f32,
 }
 
-/// A solid rectangle: cell backgrounds, cursor, underlines, selection.
+/// A solid rectangle, optionally with rounded corners: cell backgrounds, cursor,
+/// underlines, selection, chips.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,
     pub color: Rgba,
+    /// Corner radius in physical pixels (0 = square).
+    pub radius: f32,
+}
+
+impl Quad {
+    pub fn new(rect: Rect, color: Rgba) -> Quad {
+        Quad { rect, color, radius: 0.0 }
+    }
+
+    pub fn rounded(rect: Rect, color: Rgba, radius: f32) -> Quad {
+        Quad { rect, color, radius }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

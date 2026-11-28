@@ -37,6 +37,8 @@ struct PanelInstance {
 struct QuadInstance {
     rect: [f32; 4],
     color: [f32; 4],
+    /// radius, unused ×3
+    params: [f32; 4],
 }
 
 #[repr(C)]
@@ -292,7 +294,7 @@ impl Renderer {
             "quads",
             "vs_quad",
             "fs_quad",
-            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
             std::mem::size_of::<QuadInstance>() as u64,
             true,
         );
@@ -458,7 +460,11 @@ impl Renderer {
                 layer
                     .quads
                     .iter()
-                    .map(|q| QuadInstance { rect: [q.rect.x, q.rect.y, q.rect.w, q.rect.h], color: rgba(q.color) }),
+                    .map(|q| QuadInstance {
+                        rect: [q.rect.x, q.rect.y, q.rect.w, q.rect.h],
+                        color: rgba(q.color),
+                        params: [q.radius, 0.0, 0.0, 0.0],
+                    }),
             );
             for cg in &layer.glyphs {
                 if let Some(e) = self.fonts.glyph(cg.ch, cg.style) {

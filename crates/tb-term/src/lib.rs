@@ -1,11 +1,12 @@
-//! Terminal emulation (ARCHITECTURE §5). Phase 0: a classic terminal, a thin wrapper
-//! around `alacritty_terminal::Term`. The wrapper keeps alacritty types inside this crate,
-//! so callers see only [`Emulator`], [`CellView`] and [`Rgb`], and the emulator could be
-//! swapped later.
-//!
-//! Later phases add the OSC 133/7 splitter, the shell phase machine and frozen blocks here.
+//! Terminal emulation and blocks (ARCHITECTURE §5). [`Emulator`] is a thin wrapper
+//! around `alacritty_terminal::Term` that keeps alacritty types inside this crate, so the
+//! emulator could be swapped later. [`Session`] adds the OSC splitter, the shell phase
+//! machine and frozen blocks on top: one live emulator per pane plus frozen blocks.
 
+pub mod blocks;
+pub mod osc;
 mod palette;
+mod session;
 
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,12 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, CursorShape, NamedColor};
 
+pub use blocks::{Block, BlockKind, Col, FrozenLines, Limits, Style, attr};
 pub use palette::{Palette, Rgb};
+pub use session::{Phase, Session};
+
+use alacritty_terminal::grid::Row;
+use alacritty_terminal::term::cell::Cell;
 
 /// Grid size in cells, plus the cell size in pixels (for `TextAreaSizeRequest`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +89,8 @@ pub struct Emulator {
     term: Term<Listener>,
     parser: ansi::Processor,
     listener: Listener,
+    /// Scratch for freezing rows (reused, so freezing allocates nothing per row).
+    scratch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +132,14 @@ pub struct Modes {
     pub app_keypad: bool,
     pub bracketed_paste: bool,
     pub alt_screen: bool,
+    /// Any mouse reporting (1000, 1002 or 1003).
     pub mouse: bool,
+    /// Report motion while a button is held (1002).
+    pub mouse_drag: bool,
+    /// Report all motion (1003).
+    pub mouse_motion: bool,
+    /// SGR encoding (1006).
+    pub sgr_mouse: bool,
 }
 
 impl Emulator {
@@ -132,7 +147,7 @@ impl Emulator {
         let listener = Listener { pending: Arc::default(), palette, size: Arc::new(Mutex::new(size)) };
         let config = Config { scrolling_history: scrollback, ..Config::default() };
         let term = Term::new(config, &size, listener.clone());
-        Emulator { term, parser: ansi::Processor::new(), listener }
+        Emulator { term, parser: ansi::Processor::new(), listener, scratch: String::new() }
     }
 
     /// Feed bytes from the PTY.
@@ -184,6 +199,9 @@ impl Emulator {
             bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
             alt_screen: m.contains(TermMode::ALT_SCREEN),
             mouse: m.intersects(TermMode::MOUSE_MODE),
+            mouse_drag: m.contains(TermMode::MOUSE_DRAG),
+            mouse_motion: m.contains(TermMode::MOUSE_MOTION),
+            sgr_mouse: m.contains(TermMode::SGR_MOUSE),
         }
     }
 
@@ -247,6 +265,77 @@ impl Emulator {
         })
     }
 
+    pub fn palette(&self) -> &Palette {
+        &self.listener.palette
+    }
+
+    /// Change how many rows of history `Term` keeps.
+    pub fn set_scrollback(&mut self, rows: usize) {
+        let config = Config { scrolling_history: rows, ..Config::default() };
+        self.term.set_options(config);
+    }
+
+    /// Clear the screen and history, cursor home. Used at block boundaries.
+    ///
+    /// Done through the grid rather than `ESC[2J`: alacritty implements 2J by scrolling the
+    /// screen into history, and history grows by at least 1000 rows at a time (about 3 MB
+    /// at 120 columns) that then stay cached.
+    pub fn clear_all(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.feed(b"\x1b[?1049l");
+        }
+        let grid = self.term.grid_mut();
+        grid.reset_region::<Color, _>(..);
+        grid.clear_history();
+        grid.cursor.point = alacritty_terminal::index::Point::new(Line(0), Column(0));
+    }
+
+    /// Rows of the screen in use: up to the last non-blank row or the cursor, whichever is
+    /// lower.
+    pub fn used_rows(&self) -> usize {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let cursor = grid.cursor.point.line.0.max(0) as usize;
+        let last = (0..grid.screen_lines()).rev().find(|&r| row_end(&grid[Line(r as i32)], cols) > 0);
+        last.map_or(0, |l| l + 1).max(cursor + 1)
+    }
+
+    /// Rows of the screen with content, ignoring the cursor.
+    pub fn content_rows(&self) -> usize {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        (0..grid.screen_lines()).rev().find(|&r| row_end(&grid[Line(r as i32)], cols) > 0).map_or(0, |l| l + 1)
+    }
+
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Move every history row (oldest first) into `out`, then clear the history. Rows that
+    /// scrolled off can never change again, so this is the incremental freeze (§5.2 step 3).
+    pub fn drain_history(&mut self, out: &mut FrozenLines) {
+        let grid = self.term.grid_mut();
+        let n = grid.history_size();
+        if n == 0 {
+            return;
+        }
+        let cols = grid.columns();
+        for k in (1..=n).rev() {
+            freeze_row(&grid[Line(-(k as i32))], cols, out, &mut self.scratch);
+        }
+        grid.clear_history();
+    }
+
+    /// Freeze the screen rows that have content into `out` (end of a block).
+    pub fn freeze_screen(&mut self, out: &mut FrozenLines) {
+        let rows = self.content_rows();
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        for r in 0..rows {
+            freeze_row(&grid[Line(r as i32)], cols, out, &mut self.scratch);
+        }
+    }
+
     /// The text of one visible row (for tests and debugging).
     pub fn row_text(&self, row: usize) -> String {
         let grid = self.term.grid();
@@ -255,6 +344,113 @@ impl Emulator {
         s.truncate(s.trim_end().len());
         s
     }
+}
+
+fn is_blank(cell: &Cell) -> bool {
+    (cell.c == ' ' || cell.c == '\0')
+        && matches!(cell.bg, Color::Named(NamedColor::Background))
+        && !cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT | Flags::INVERSE)
+        && cell.zerowidth().is_none()
+}
+
+/// Columns of `row` up to and including its last non-blank cell.
+fn row_end(row: &Row<Cell>, cols: usize) -> usize {
+    (0..cols).rev().find(|&c| !is_blank(&row[Column(c)])).map_or(0, |c| c + 1)
+}
+
+fn freeze_row(row: &Row<Cell>, cols: usize, out: &mut FrozenLines, buf: &mut String) {
+    let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    let end = if wrapped { cols } else { row_end(row, cols) };
+    // Cells are appended in runs that share a style (usually the whole row), so the
+    // Style is built once per change and the text is copied once per run.
+    let mut last: Option<(Color, Color, Flags)> = None;
+    let mut style = Style::default();
+    let mut width = 0u32;
+    buf.clear();
+    for c in 0..end {
+        let cell = &row[Column(c)];
+        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let key = (cell.fg, cell.bg, cell.flags - (Flags::WRAPLINE | Flags::WIDE_CHAR));
+        if last != Some(key) {
+            out.push_run(buf, width, style);
+            buf.clear();
+            width = 0;
+            style = cell_style(cell);
+            last = Some(key);
+        }
+        let ch = if cell.c == '\0' { ' ' } else { cell.c };
+        match cell.zerowidth() {
+            Some(extra) => {
+                out.push_run(buf, width, style);
+                buf.clear();
+                width = 0;
+                out.push(ch, extra, style);
+            }
+            None => {
+                buf.push(ch);
+                width += blocks::char_width(ch);
+            }
+        }
+    }
+    out.push_run(buf, width, style);
+    if !wrapped {
+        out.end_line();
+    }
+}
+
+fn col(c: Color) -> Col {
+    match c {
+        Color::Spec(rgb) => Col::Rgb(Rgb::new(rgb.r, rgb.g, rgb.b)),
+        Color::Named(NamedColor::Foreground | NamedColor::Background) => Col::Default,
+        Color::Named(n) => Col::Index(n as u16),
+        Color::Indexed(i) => Col::Index(i as u16),
+    }
+}
+
+fn cell_style(cell: &Cell) -> Style {
+    let f = cell.flags;
+    let mut a = 0;
+    for (flag, bit) in [
+        (Flags::BOLD, attr::BOLD),
+        (Flags::ITALIC, attr::ITALIC),
+        (Flags::STRIKEOUT, attr::STRIKE),
+        (Flags::DIM, attr::DIM),
+        (Flags::INVERSE, attr::INVERSE),
+        (Flags::HIDDEN, attr::HIDDEN),
+    ] {
+        if f.contains(flag) {
+            a |= bit;
+        }
+    }
+    if f.intersects(Flags::ALL_UNDERLINES) {
+        a |= attr::UNDERLINE;
+    }
+    Style { fg: col(cell.fg), bg: col(cell.bg), attr: a }
+}
+
+/// A frozen style resolved to colours: (fg, bg or `None` for the default background).
+pub fn resolve_style(s: Style, palette: &Palette) -> (Rgb, Option<Rgb>) {
+    let get = |c: Col, default: Rgb| match c {
+        Col::Default => default,
+        Col::Index(i) => palette.get(i as usize),
+        Col::Rgb(rgb) => rgb,
+    };
+    let mut fg = get(s.fg, palette.foreground());
+    let mut bg = match s.bg {
+        Col::Default => None,
+        c => Some(get(c, palette.background())),
+    };
+    if s.attr & attr::DIM != 0 {
+        fg = fg.scale(0.66);
+    }
+    if s.attr & attr::INVERSE != 0 {
+        let old_bg = bg.unwrap_or_else(|| palette.background());
+        bg = Some(fg);
+        fg = old_bg;
+    }
+    (fg, bg)
 }
 
 fn resolve(c: Color, colors: &alacritty_terminal::term::color::Colors, palette: &Palette) -> Rgb {
@@ -304,6 +500,36 @@ mod tests {
         let c = seen.unwrap();
         assert_eq!(c.ch, 'X');
         assert_eq!(c.fg, Palette::default().get(1));
+    }
+
+    #[test]
+    fn drains_history_into_logical_lines() {
+        let mut e = emu();
+        // 25 chars on a 20-col grid wraps; then enough lines to scroll it off.
+        e.feed(b"0123456789abcdefghijKLMNO\r\n\x1b[31mred\x1b[0m\r\n3\r\n4\r\n5");
+        let mut out = FrozenLines::default();
+        e.drain_history(&mut out);
+        assert_eq!(e.history_size(), 0);
+        // The two wrapped rows scrolled off and became one logical line.
+        assert_eq!(out.len(), 1);
+        assert_eq!(out.line_text(0), "0123456789abcdefghijKLMNO");
+        assert_eq!(e.row_text(0), "red");
+        e.freeze_screen(&mut out);
+        assert_eq!(out.plain_text(), "0123456789abcdefghijKLMNO\nred\n3\n4\n5");
+        let mut fg = None;
+        out.visit_line(1, |_, _, s| fg = Some(s.fg));
+        assert_eq!(fg, Some(Col::Index(1)));
+    }
+
+    #[test]
+    fn clear_all_leaves_no_history() {
+        let mut e = emu();
+        e.feed(b"a\r\nb\r\nc");
+        e.clear_all();
+        assert_eq!(e.history_size(), 0);
+        assert_eq!(e.used_rows(), 1);
+        e.feed(b"x");
+        assert_eq!(e.row_text(0), "x");
     }
 
     #[test]

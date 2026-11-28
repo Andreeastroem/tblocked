@@ -1645,11 +1645,20 @@ dependencies = [
 name = "tb-app"
 version = "0.0.1"
 dependencies = [
- "alacritty_terminal",
  "log",
+ "tb-editor",
  "tb-io",
  "tb-platform",
+ "tb-shell",
  "tb-term",
+]
+
+[[package]]
+name = "tb-editor"
+version = "0.0.1"
+dependencies = [
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1665,6 +1674,8 @@ dependencies = [
 name = "tb-platform"
 version = "0.0.1"
 dependencies = [
+ "libc",
+ "log",
  "rustix 1.1.6",
 ]
 
@@ -1685,21 +1696,31 @@ name = "tb-scene"
 version = "0.0.1"
 
 [[package]]
+name = "tb-shell"
+version = "0.0.1"
+dependencies = [
+ "rustix 1.1.6",
+ "tb-platform",
+ "tb-term",
+]
+
+[[package]]
 name = "tb-term"
 version = "0.0.1"
 dependencies = [
  "alacritty_terminal",
  "log",
+ "unicode-width",
 ]
 
 [[package]]
 name = "tb-ui"
 version = "0.0.1"
 dependencies = [
- "alacritty_terminal",
  "tb-app",
  "tb-scene",
  "tb-term",
+ "unicode-width",
 ]
 
 [[package]]

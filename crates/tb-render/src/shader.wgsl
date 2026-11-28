@@ -134,29 +134,42 @@ fn fs_panel(in: PanelOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, cover);
 }
 
-// ---------- solid quads ----------
+// ---------- solid quads (optionally rounded) ----------
 
 struct QuadIn {
     @location(0) rect: vec4<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) params: vec4<f32>, // radius, unused
 };
 
 struct QuadOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) local: vec2<f32>,
+    @location(2) @interpolate(flat) half_size: vec2<f32>,
+    @location(3) @interpolate(flat) radius: f32,
 };
 
 @vertex
 fn vs_quad(@builtin(vertex_index) vi: u32, q: QuadIn) -> QuadOut {
+    let c = corner(vi);
     var o: QuadOut;
-    o.pos = to_clip(q.rect.xy + corner(vi) * q.rect.zw);
+    o.pos = to_clip(q.rect.xy + c * q.rect.zw);
     o.color = q.color;
+    o.local = (c - 0.5) * q.rect.zw;
+    o.half_size = q.rect.zw * 0.5;
+    o.radius = q.params.x;
     return o;
 }
 
 @fragment
 fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
-    return in.color;
+    if (in.radius <= 0.0) {
+        return in.color;
+    }
+    let d = rounded_box(in.local, in.half_size, in.radius);
+    let cover = clamp(0.5 - d, 0.0, 1.0);
+    return vec4<f32>(in.color.rgb, in.color.a * cover);
 }
 
 // ---------- glyphs ----------

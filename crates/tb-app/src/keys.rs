@@ -4,7 +4,7 @@
 
 use tb_term::Modes;
 
-use crate::input::{Key, Mods};
+use crate::input::{Key, MouseButton, MouseKind, Mods};
 
 /// xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl.
 fn mod_param(m: &Mods) -> u8 {
@@ -92,6 +92,43 @@ pub fn encode(key: &Key, text: Option<&str>, m: &Mods, modes: &Modes) -> Option<
     Some(bytes)
 }
 
+/// Encode a mouse event for a program that enabled mouse reporting, or `None` if its
+/// mode doesn't want this event. `cell` is 0-based (column, row).
+pub fn encode_mouse(kind: MouseKind, cell: (u16, u16), m: &Mods, modes: &Modes) -> Option<Vec<u8>> {
+    let code = |b: MouseButton| match b {
+        MouseButton::Left => 0u8,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    let (base, release) = match kind {
+        MouseKind::Press(b) => (code(b), false),
+        MouseKind::Release(b) => (code(b), true),
+        MouseKind::Move(Some(b)) if modes.mouse_drag || modes.mouse_motion => (code(b) + 32, false),
+        MouseKind::Move(None) if modes.mouse_motion => (3 + 32, false),
+        MouseKind::Move(_) => return None,
+    };
+    encode_button(base, release, cell, m, modes)
+}
+
+/// Wheel: one event per line, `up` = towards history.
+pub fn encode_wheel(up: bool, cell: (u16, u16), m: &Mods, modes: &Modes) -> Option<Vec<u8>> {
+    encode_button(if up { 64 } else { 65 }, false, cell, m, modes)
+}
+
+fn encode_button(base: u8, release: bool, (col, row): (u16, u16), m: &Mods, modes: &Modes) -> Option<Vec<u8>> {
+    let b = base + 4 * m.shift as u8 + 8 * m.alt() as u8 + 16 * m.ctrl as u8;
+    if modes.sgr_mouse {
+        let end = if release { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{b};{};{}{end}", col + 1, row + 1).into_bytes());
+    }
+    // X10/normal encoding: releases don't say which button; coordinates max out at 222.
+    let b = if release { 3 + (b & !3) } else { b };
+    if col > 222 || row > 222 {
+        return None;
+    }
+    Some(vec![0x1b, b'[', b'M', 32 + b, 33 + col as u8, 33 + row as u8])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +159,21 @@ mod tests {
         let app = Modes { app_cursor: true, ..Default::default() };
         assert_eq!(encode(&Key::Up, None, &Mods::default(), &app).unwrap(), b"\x1bOA");
         assert_eq!(enc(Key::Left, None, Mods { shift: true, ..Default::default() }), b"\x1b[1;2D");
+    }
+
+    #[test]
+    fn mouse_encodings() {
+        let none = Mods::default();
+        let sgr = Modes { mouse: true, sgr_mouse: true, ..Default::default() };
+        let x10 = Modes { mouse: true, ..Default::default() };
+        let left = MouseKind::Press(MouseButton::Left);
+        assert_eq!(encode_mouse(left, (4, 9), &none, &sgr).unwrap(), b"\x1b[<0;5;10M");
+        assert_eq!(encode_mouse(MouseKind::Release(MouseButton::Left), (4, 9), &none, &sgr).unwrap(), b"\x1b[<0;5;10m");
+        assert_eq!(encode_mouse(left, (0, 0), &none, &x10).unwrap(), [0x1b, b'[', b'M', 32, 33, 33]);
+        assert_eq!(encode_mouse(MouseKind::Release(MouseButton::Right), (0, 0), &none, &x10).unwrap()[3], 35);
+        assert!(encode_mouse(MouseKind::Move(None), (0, 0), &none, &sgr).is_none());
+        let drag = Modes { mouse_drag: true, ..sgr };
+        assert_eq!(encode_mouse(MouseKind::Move(Some(MouseButton::Left)), (1, 1), &none, &drag).unwrap(), b"\x1b[<32;2;2M");
+        assert_eq!(encode_wheel(true, (0, 0), &none, &sgr).unwrap(), b"\x1b[<64;1;1M");
     }
 }

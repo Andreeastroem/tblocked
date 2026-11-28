@@ -8,5 +8,6 @@ publish = false
 tb-platform.workspace = true
 tb-io.workspace = true
 tb-term.workspace = true
-alacritty_terminal.workspace = true
+tb-shell.workspace = true
+tb-editor.workspace = true
 log.workspace = true

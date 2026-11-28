@@ -1,0 +1,9 @@
+[package]
+name = "tb-editor"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

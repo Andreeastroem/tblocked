@@ -237,9 +237,9 @@ struct FrozenLines {             // logical (unwrapped) lines
   - `TBLOCKED_USER_ZDOTDIR=${ZDOTDIR:-$HOME}`
   - `TBLOCKED_PANE=<id>`
   - `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=tblocked`
-- Our `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` each source the user's matching file from `$TBLOCKED_USER_ZDOTDIR`.
-- Our `.zshrc` runs the user's `.zshrc` first and installs our hooks afterwards. `.zlogin` then **sets `ZDOTDIR` back** to the user's value, so nested `zsh` behaves normally.
-- Ghostty, kitty and WezTerm all use this same technique.
+- *(As built in Phase 1, simpler than first planned.)* Our only file is `.zshenv`. It **sets `ZDOTDIR` back** to the user's value first, so zsh then reads the user's own `.zprofile`, `.zshrc` and `.zlogin`, and nested `zsh` behaves normally. It sources the user's `.zshenv`, then, for interactive shells, our `tblocked.zsh`.
+- `tblocked.zsh` sends `OSC 6973;hello` at once and queues an init function on `precmd`. At the first prompt (after `.zshrc`) the init binds the submit key, writes the names file, reports `$HISTFILE` and appends our hooks last.
+- Ghostty uses this same technique.
 
 ### 6.2 Hooks
 - `precmd`, appended **last** so it runs after p10k or starship:
@@ -247,7 +247,9 @@ struct FrozenLines {             // logical (unwrapped) lines
   - set the prompt (below).
 - `preexec`: emit `OSC 133;C`.
 - `chpwd`: emit `OSC 7`. The host reads `.git/HEAD` itself (§6.5).
-- `zle-line-init`: emit `OSC 133;B`.
+- `OSC 133;B` is carried by `PS1` itself (our `PS1` is just that mark), so no `zle-line-init` widget is touched. If a theme overrides `PS1` after us, `B` is missing, which is harmless: Prompt and Input are handled alike.
+- `PS2` carries `OSC 6973;cont`: a submitted command was incomplete (open quote, `for` without `done`). The host sends `^C` and puts the text back into the editor with a notice.
+- `PATH` is sent (`OSC 6973;path`) whenever it changed, for command completion.
 - Private **OSC 6973** carries our own messages: completion results, the submit acknowledgement and the integration version.
 
 ### 6.3 Prompt
@@ -523,6 +525,22 @@ Release build, Apple M4, macOS 27.0.1, one 980×620 pt window on a Retina displa
 Smaller wins that are available now:
 - `desired_maximum_frame_latency = 1` (2 swapchain images instead of 3) saves about 10 MB at this window size, at the risk of occasional stutter while output streams.
 
+### 15.4 Phase 1 measurements (2026-11-28)
+Measured with the screen locked, so the window was occluded and nothing was presented: graphics memory is far below the 15.3 numbers. To compare like with like, the Phase 0 commit was rebuilt and measured under the same conditions.
+
+| scenario | Phase 0 (f567b0d) | Phase 1 | |
+|---|---|---|---|
+| `cat` of 100 MB, wall incl. startup | 1.12 s, peak 50 MB | 1.40 s, peak 39 MB | +25% time: every byte of output is now kept as text (Phase 0 recycled a 10k-row ring); memory is lower and bounded by the cap |
+| `seq 1..1,000,000` | 1.26 s, peak 49 MB | 1.36 s, peak 40 MB | +8% |
+| frozen output held after either | n/a | 16–18 MB | the per-pane cap (16 MB) |
+| idle, 1 pane (occluded) | 17 MB, 0.0% CPU, 0.10 wakeups/s, 7 threads | 18 MB, 0.0% CPU, 0.07 wakeups/s, 5 threads | +1 MB: loaded history and the shell's names |
+
+Notes:
+- Block boundaries first cleared the live grid with `ESC[2J`, which alacritty implements by scrolling the screen into history; its history storage then grows by 1000 rows at once (~3 MB at 120 columns) and keeps them cached. Idle was 21 MB until clearing went through the grid API instead.
+- The first Phase 1 build took 9.9 s for the `cat`. Profiling showed every frame counting the wrapped rows of every line, while the IO thread waited on the pane lock. Fixed with an incremental row index per block (a checkpoint every 1024 lines) and a 60 fps frame cap. Freezing then had per-cell overhead; fixed by appending runs of same-styled cells in one copy.
+- The scrollback cap (§15.1) is already in Phase 1, in a minimal form with hard-coded limits: without it, Phase 1 would have regressed memory against Phase 0's bounded 10k-row scrollback. Configurable limits arrive with `config.toml` (Phase 2).
+- The visible-window numbers (presentation memory, blink CPU) need a re-run with the screen unlocked: `scripts/measure.sh`.
+
 ## 16. Phasing
 ✅ Approved by the user 2026-11-28; v1 = the end of Phase 4.
 - **Phase 0, skeleton and baseline:**
@@ -530,7 +548,7 @@ Smaller wins that are available now:
   - a winit window with glass background passes 1–2, an atlas and the cell pass;
   - one zsh pane in **Classic** mode through `tb-platform` PTY + `Term`;
   - **record the baseline.**
-- **Phase 1, core identity:**
+- **Phase 1, core identity:** *(built on branch `phase-1`, 2026-11-28)*
   - shell bootstrap, OSC splitter, phase machine, frozen blocks with block headers;
   - the editor (macOS editing, undo, history, ghost suggestion, **local completion**);
   - the submit protocol;

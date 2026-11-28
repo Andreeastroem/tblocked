@@ -61,7 +61,7 @@ scrollback() {
   local secs peak
   secs=$(sed -n 's/.*"uptime_s":\([0-9.]*\).*/\1/p' "$TMP/sb.json")
   peak=$(awk '/peak memory footprint/ {printf "%.0f MB", $1/1048576}' "$TMP/sb.time")
-  ROWS+=("| seq 1..1,000,000 (10k-line scrollback) | peak $peak | ${secs}s total | | |")
+  ROWS+=("| seq 1..1,000,000 (blocks, 16 MB cap) | peak $peak | ${secs}s total | | |")
 }
 
 case "${1:-all}" in

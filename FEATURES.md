@@ -73,6 +73,13 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ✅ **⌥ while a command runs** (ssh, REPLs): left ⌥ acts as Meta, right ⌥ types special characters (`option_as_meta = "left"`, configurable). At the prompt our editor handles ⌥ itself. (Decided 2026-11-28.)
 - ☑️ **Context chips** above the input: cwd and git branch (built in), plus plugin chips (§8.4).
 - ✅ The `❯` prompt symbol blinks like a cursor while the input is focused, stays solid while you type, and is dimmed when the input isn't focused. ✅ It **stops blinking after 30 s without input** (stays solid) and resumes on the next key, so idle costs no wakeups. (Decided 2026-11-28.)
+- ☑️ Choices made while building Phase 1 (accepted by the user 2026-11-28):
+  - ↑ with text already typed browses **only the history entries that start with that text** (like zsh's `up-line-or-beginning-search`); with an empty input it browses everything.
+  - Shell-habit keys at the prompt: Ctrl+A / Ctrl+E line start / end, Ctrl+K / Ctrl+U delete to line end / start, Ctrl+W delete word, Ctrl+L clears the blocks (like ⌘K), and left ⌥ + B / F / D as word left / right / delete word.
+  - Tab with no ghost suggestion completes locally: one match is inserted; several insert their common prefix and open a small menu above the input (Tab / ⇧Tab or ↑↓ move, ↩ picks without running, Esc closes).
+  - ↩ on an empty input does nothing (no empty block).
+  - An **incomplete command** (open quote, `for` without `done`) is not left hanging in the shell: it comes back into the editor with a notice, so you finish it with ⇧↩ and run it again.
+  - ⌘↑ / ⌘↓ stay unbound until block selection lands (§3).
 
 ## 6. Widgets (demos 02, 03)
 - ✅ Widgets are panes.

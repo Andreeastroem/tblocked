@@ -1,0 +1,12 @@
+[package]
+name = "tb-shell"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tb-platform.workspace = true
+tb-term.workspace = true
