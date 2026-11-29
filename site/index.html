@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tblocked — a terminal made of blocks</title>
+<meta name="description" content="A native, block-based terminal for macOS. Lean, glassy, hackable. No AI, no account, no Electron.">
+<meta property="og:title" content="tblocked — a terminal made of blocks">
+<meta property="og:description" content="Native Rust. Every command is a block. Glass themes, real panes, plugins an agent can write in one sitting.">
+<meta property="og:image" content="media/hero.jpg">
+<meta name="color-scheme" content="dark">
+<style>
+:root{--bg:#0b0d12;--panel:#12151c;--line:#232836;--fg:#e6e9f2;--dim:#9aa3b8;--acc:#7cc4ff;--acc2:#b38cff;--bad:#ff6b7a;--r:14px}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#1b2340 0,transparent 60%),var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+a{color:var(--acc)}
+code,kbd,pre{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+.w{max-width:1080px;margin:0 auto;padding:0 20px}
+nav{display:flex;align-items:center;justify-content:space-between;padding:18px 0}
+nav b{font:700 18px ui-monospace,Menlo,monospace;letter-spacing:.5px}
+nav b span{color:var(--acc)}
+nav div a{margin-left:20px;color:var(--dim);text-decoration:none;font-size:14px}
+nav div a:hover{color:var(--fg)}
+.hero{padding:40px 0 24px;text-align:center}
+h1{font-size:clamp(34px,6vw,64px);line-height:1.08;margin:0 0 16px;letter-spacing:-.02em}
+h1 em{font-style:normal;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{max-width:680px;margin:0 auto 26px;color:var(--dim);font-size:18px}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
+.btn{display:inline-block;padding:12px 22px;border-radius:10px;font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--fg);background:var(--panel)}
+.btn.p{background:linear-gradient(90deg,#5fb2ff,#9a7cff);color:#07090e;border:0}
+.btn:hover{filter:brightness(1.12)}
+.small{color:var(--dim);font-size:13px}
+.vid{position:relative;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:#000;box-shadow:0 30px 80px #0008}
+.vid video{display:block;width:100%;height:auto}
+.hv{margin:28px 0 8px}
+section{padding:56px 0}
+h2{font-size:clamp(26px,4vw,38px);margin:0 0 8px;letter-spacing:-.01em}
+.lead{color:var(--dim);max-width:700px;margin:0 0 28px}
+.usp{display:grid;grid-template-columns:1fr 1.25fr;gap:32px;align-items:center;padding:30px 0}
+.usp:nth-child(even) .t{order:2}
+.n{color:var(--acc);font:600 13px ui-monospace,Menlo,monospace}
+.usp h3{font-size:26px;margin:4px 0 10px;line-height:1.2}
+.usp p{color:var(--dim);margin:0 0 10px}
+.cap{font-size:13px;color:var(--dim);padding:8px 12px;border-top:1px solid var(--line);background:var(--panel)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+.stat b{display:block;font-size:34px;letter-spacing:-.02em;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.stat span{color:var(--dim);font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.card h4{margin:0 0 6px;font-size:16px}
+.card p{margin:0;color:var(--dim);font-size:14px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.two ul{margin:8px 0 0;padding-left:18px;color:var(--dim);font-size:14px}
+pre{background:#080a0f;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:13px;margin:10px 0}
+details{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 18px;margin:10px 0}
+summary{cursor:pointer;font-weight:600}
+footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);font-size:14px}
+@media(max-width:800px){.usp,.two{grid-template-columns:1fr}.usp:nth-child(even) .t{order:0}nav div a:not(.keep){display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="w">
+<nav><b>t<span>blocked</span></b><div><a href="#why">Why</a><a href="#lean">Lean</a><a href="#features">Features</a><a href="#install">Install</a><a class="keep" href="https://github.com/Andreeastroem/tblocked">GitHub</a></div></nav>
+
+<header class="hero">
+<h1>A terminal made of <em>blocks</em>.</h1>
+<p class="sub">Native Rust. Every command is a block. Glass themes, real panes, and plugins an agent can write in one sitting. No AI, no account, no Electron.</p>
+<div class="cta">
+<a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download for macOS (Apple Silicon)</a>
+<a class="btn" href="https://github.com/Andreeastroem/tblocked">View on GitHub</a>
+</div>
+<p class="small">Source-available, free for personal use (PolyForm Noncommercial 1.0.0). Early and unsigned. <a href="#install">First-launch steps</a>.</p>
+<div class="vid hv"><video autoplay muted loop playsinline preload="auto" poster="media/hero.jpg" aria-label="tblocked running a build, a failing test and a long log as blocks, then splitting a pane and opening the theme drawer"><source src="media/hero.webm" type="video/webm"><source src="media/hero.mp4" type="video/mp4"></video></div>
+<p class="small">Real recording of the app, running a sample project.</p>
+</header>
+
+<section id="why">
+<h2>Why tblocked</h2>
+<p class="lead">Warp's blocks, Wave's panes and widgets, a cost you can watch in Activity Monitor, and a plugin API small enough to hand to an agent.</p>
+
+<div class="usp"><div class="t"><div class="n">01</div><h3>Blocks, without the baggage</h3>
+<p>Each command and its output is one block, with exit status, duration, cwd and line count in the header. Failed blocks get a red edge. Re-run, copy, fold, filter lines, jump between blocks with ⌘↑ / ⌘↓.</p>
+<p>It's your real zsh through a PTY, found with OSC 133 marks. The input never intercepts what you type: no slash commands, no account, no AI.</p></div>
+<div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/blocks.jpg" aria-label="A failing test becomes a red block with a clickable file link, then block selection and search"><source src="media/blocks.webm" type="video/webm"><source src="media/blocks.mp4" type="video/mp4"></video><div class="cap">Every command is a block.</div></div></div>
+
+<div class="usp"><div class="t"><div class="n">02</div><h3>Lean enough to leave open all day</h3>
+<p>Renders only on damage, so a settled terminal sits at 0.0% CPU. Widgets in hidden tabs pause and plugins are SIGSTOPped. Scrollback is capped per pane, so memory stays bounded.</p>
+<p>A million lines of <code>seq</code> in 1.3 s; search across 207,000 lines in 2–12 ms.</p></div>
+<div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/speed.jpg" aria-label="seq 1 1000000 finishing in about a second, then an instant search"><source src="media/speed.webm" type="video/webm"><source src="media/speed.mp4" type="video/mp4"></video><div class="cap">A million lines, then search. Numbers below are measured, not in the clip.</div></div></div>
+
+<div class="usp"><div class="t"><div class="n">03</div><h3>Panes and widgets, Wave-style</h3>
+<p>Split anything. Magnify a pane with ⌘M or a double-click on its header. A rail of CPU, memory, network, process, git and clock widgets, with hover crosshairs and sortable tables. Layout templates open a whole workspace with one key.</p></div>
+<div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/panes.jpg" aria-label="Rail widgets split the pane, magnify, and the command palette"><source src="media/panes.webm" type="video/webm"><source src="media/panes.mp4" type="video/mp4"></video><div class="cap">Your whole workspace, one key.</div></div></div>
+
+<div class="usp"><div class="t"><div class="n">04</div><h3>Glass you can actually theme</h3>
+<p>Ten values make a theme; the rest is derived. Transparency, backdrop blur, mesh gradients. A live theme drawer (⌘,), five presets (glass night, aurora, sunset, paper, ember) and a hot-reloaded <code>config.toml</code>.</p></div>
+<div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/glass.jpg" aria-label="Switching presets through the palette, then the live theme drawer"><source src="media/glass.webm" type="video/webm"><source src="media/glass.mp4" type="video/mp4"></video><div class="cap">Ten values. Infinite glass.</div></div></div>
+
+<div class="usp"><div class="t"><div class="n">05</div><h3>Plugins an agent can write</h3>
+<p>A plugin is a folder with a <code>plugin.toml</code> and any program that speaks newline-delimited JSON on stdin/stdout: Python, bash + jq, TypeScript. No SDK, no ABI, and a crash can't take the terminal down.</p>
+<p><code>tb plugin new</code>, <code>check</code> and <code>schema</code> let an agent scaffold, validate and fix a plugin without a human. Plugins add widgets, palette commands, context chips, block actions and output decorations, with hot reload on save. A Python widget plugin measured ~5 MB and 0.0% CPU.</p></div>
+<div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/plugins.jpg" aria-label="tb plugin new, the widget opens, then a config edit hot-reloads"><source src="media/plugins.webm" type="video/webm"><source src="media/plugins.mp4" type="video/mp4"></video><div class="cap">Scaffold, open, edit: hot reload.</div></div></div>
+</section>
+
+<section id="lean">
+<h2>The numbers</h2>
+<p class="lead">Measured on an Apple M4, macOS 27, release build (<a href="https://github.com/Andreeastroem/tblocked/blob/main/bench/results.md">bench/results.md</a>).</p>
+<div class="stats">
+<div class="stat"><b>0.0%</b><span>CPU when settled, one pane</span></div>
+<div class="stat"><b>~2.3/s</b><span>wakeups at idle (the cursor blink)</span></div>
+<div class="stat"><b>1.3 s</b><span><code>seq 1 1000000</code>, peak 164 MB</span></div>
+<div class="stat"><b>2–12 ms</b><span>search across 207k lines</span></div>
+<div class="stat"><b>~5 MB</b><span>a Python widget plugin, 0.0% CPU</span></div>
+</div>
+<p class="small" style="margin-top:14px">Honest footnote: idle resident memory is about 131 MB, roughly 80 MB of it the GPU presentation surface. Lean and bounded, not tiny. No competitor numbers here; <a href="https://github.com/Andreeastroem/tblocked/blob/main/bench/comparison.md">the method is in the repo</a> so you can measure your own.</p>
+</section>
+
+<section id="features">
+<h2>And the rest</h2>
+<div class="grid" style="margin-top:20px">
+<div class="card"><h4>Sticky headers &amp; auto-fold</h4><p>Long output folds to the first 12 and last 8 lines; headers stay put while you scroll.</p></div>
+<div class="card"><h4>Search that scales</h4><p>⌘F with regex, case and scope; failed / slow / directory filters; search all panes; filter lines inside a block.</p></div>
+<div class="card"><h4>A real editor line</h4><p>Type ahead while a command runs, ghost suggestions, zsh completion, undo/redo.</p></div>
+<div class="card"><h4>Links that work</h4><p><code>path:line:col</code> opens in vim; URLs are clickable.</p></div>
+<div class="card"><h4>Command palette</h4><p>⌘⇧P with ranked fuzzy match and two-step entries.</p></div>
+<div class="card"><h4>Session restore</h4><p>Tabs, splits, sizes and names come back.</p></div>
+<div class="card"><h4>Remappable keys</h4><p>Every binding is listed in-app (⌘/) and can be changed.</p></div>
+<div class="card"><h4>Native, all the way</h4><p>Rust, Metal via wgpu. No Electron, no webview, anywhere.</p></div>
+</div>
+</section>
+
+<section>
+<h2>Is it for you?</h2>
+<div class="two" style="margin-top:20px">
+<div class="card"><h4>For you if</h4><ul><li>you live in zsh on a Mac</li><li>you like blocks and panes</li><li>you care what your terminal costs</li><li>you want to bend your tools</li></ul></div>
+<div class="card"><h4>Not for you if</h4><ul><li>you need Linux or Windows (macOS only for now)</li><li>you want AI in the terminal (there is none, by design)</li><li>you need a signed, notarized installer today</li></ul></div>
+</div>
+</section>
+
+<section id="install">
+<h2>Install</h2>
+<p class="lead">macOS on Apple Silicon. Early builds are unsigned.</p>
+<p><a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download the latest release</a></p>
+<ol>
+<li>Unzip and drag <b>tblocked.app</b> to Applications.</li>
+<li>First launch: right-click → <b>Open</b>, or remove the quarantine flag:
+<pre>xattr -dr com.apple.quarantine /Applications/tblocked.app</pre></li>
+<li>Plugins need whatever they're written in; macOS ships <code>python3</code> only with the Xcode command-line tools.</li>
+</ol>
+<details><summary>Build from source</summary>
+<pre>git clone https://github.com/Andreeastroem/tblocked
+cd tblocked
+cargo run --release            # or scripts/bundle.sh --open for a .app</pre></details>
+<details><summary>License</summary>
+<p>Source-available under <a href="https://github.com/Andreeastroem/tblocked/blob/main/LICENSE">PolyForm Noncommercial 1.0.0</a>: free for personal use. It is not OSI-approved open source.</p></details>
+</section>
+
+<footer>
+<div>tblocked, "a blocky terminal". Command: <code>tb</code>. <a href="https://github.com/Andreeastroem/tblocked">GitHub</a> · <a href="https://github.com/Andreeastroem/tblocked/releases">Releases</a> · <a href="https://github.com/Andreeastroem/tblocked/issues">Issues</a></div>
+<div style="margin-top:6px">Videos are recorded from the real app, running a sample project.</div>
+</footer>
+</div>
+<script>
+(function(){
+  var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var hv=document.querySelector('.hv video');
+  if(reduce){hv.removeAttribute('autoplay');hv.controls=true}
+  var vs=[].slice.call(document.querySelectorAll('video[data-lazy]'));
+  if(reduce){vs.forEach(function(v){v.controls=true;v.preload='metadata'});return}
+  if(!('IntersectionObserver' in window)){vs.forEach(function(v){v.autoplay=true;v.load()});return}
+  var io=new IntersectionObserver(function(es){es.forEach(function(e){
+    var v=e.target;
+    if(e.isIntersecting){if(v.preload==='none'){v.preload='auto';v.load()}v.play().catch(function(){})}else v.pause();
+  })},{threshold:.4});
+  vs.forEach(function(v){io.observe(v)});
+})();
+</script>
+</body>
+</html>
