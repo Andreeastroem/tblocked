@@ -50,6 +50,11 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# Release bundles: seal Info.plist + icon with an ad-hoc signature. The binary only carries the
+# linker's signature, which no longer matches once the bundle has resources; a quarantined
+# download then fails as "damaged and can't be opened". (Not notarized: the first launch still
+# needs "Open Anyway" in System Settings, or `xattr -dr com.apple.quarantine`.)
+if [ "$dist" = 1 ]; then codesign --force --deep --sign - "$APP"; codesign --verify --deep --strict "$APP"; fi
 echo "bundle: $APP -> $BIN ($(stat -f %Sm -t '%H:%M:%S' "$BIN"))"
 
 if [ "$open_app" = 1 ]; then
