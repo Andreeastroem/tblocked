@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>tblocked — a terminal made of blocks</title>
-<meta name="description" content="A native, block-based terminal for macOS. Lean, glassy, hackable. No AI, no account, no Electron.">
-<meta property="og:title" content="tblocked — a terminal made of blocks">
+<title>tblocked — a terminal emulator made of blocks</title>
+<meta name="description" content="A native, block-based terminal emulator for macOS. Lean, glassy, hackable. No AI, no account, no Electron.">
+<meta property="og:title" content="tblocked — a terminal emulator made of blocks">
 <meta property="og:description" content="Native Rust. Every command is a block. Glass themes, real panes, plugins an agent can write in one sitting.">
 <meta property="og:image" content="media/hero.jpg">
 <meta name="color-scheme" content="dark">
@@ -66,7 +66,7 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <nav><b>t<span>blocked</span></b><div><a href="#why">Why</a><a href="#lean">Lean</a><a href="#features">Features</a><a href="#install">Install</a><a class="keep" href="https://github.com/Andreeastroem/tblocked">GitHub</a></div></nav>
 
 <header class="hero">
-<h1>A terminal made of <em>blocks</em>.</h1>
+<h1>A terminal emulator made of <em>blocks</em>.</h1>
 <p class="sub">Native Rust. Every command is a block. Glass themes, real panes, and plugins an agent can write in one sitting. No AI, no account, no Electron.</p>
 <div class="cta">
 <a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download for macOS (Apple Silicon)</a>
@@ -87,7 +87,7 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/blocks.jpg" aria-label="A failing test becomes a red block with a clickable file link, then block selection and search"><source src="media/blocks.webm" type="video/webm"><source src="media/blocks.mp4" type="video/mp4"></video><div class="cap">Every command is a block.</div></div></div>
 
 <div class="usp"><div class="t"><div class="n">02</div><h3>Lean enough to leave open all day</h3>
-<p>Renders only on damage, so a settled terminal sits at 0.0% CPU. Widgets in hidden tabs pause and plugins are SIGSTOPped. Scrollback is capped per pane, so memory stays bounded.</p>
+<p>Renders only on damage, so a settled tblocked sits at 0.0% CPU. Widgets in hidden tabs pause and plugins are SIGSTOPped. Scrollback is capped per pane, so memory stays bounded.</p>
 <p>A million lines of <code>seq</code> in 1.3 s; search across 207,000 lines in 2–12 ms.</p></div>
 <div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/speed.jpg" aria-label="seq 1 1000000 finishing in about a second, then an instant search"><source src="media/speed.webm" type="video/webm"><source src="media/speed.mp4" type="video/mp4"></video><div class="cap">A million lines, then search. Numbers below are measured, not in the clip.</div></div></div>
 
@@ -100,7 +100,7 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/glass.jpg" aria-label="Switching presets through the palette, then the live theme drawer"><source src="media/glass.webm" type="video/webm"><source src="media/glass.mp4" type="video/mp4"></video><div class="cap">Ten values. Infinite glass.</div></div></div>
 
 <div class="usp"><div class="t"><div class="n">05</div><h3>Plugins an agent can write</h3>
-<p>A plugin is a folder with a <code>plugin.toml</code> and any program that speaks newline-delimited JSON on stdin/stdout: Python, bash + jq, TypeScript. No SDK, no ABI, and a crash can't take the terminal down.</p>
+<p>A plugin is a folder with a <code>plugin.toml</code> and any program that speaks newline-delimited JSON on stdin/stdout: Python, bash + jq, TypeScript. No SDK, no ABI, and a crash can't take tblocked down.</p>
 <p><code>tb plugin new</code>, <code>check</code> and <code>schema</code> let an agent scaffold, validate and fix a plugin without a human. Plugins add widgets, palette commands, context chips, block actions and output decorations, with hot reload on save. A Python widget plugin measured ~5 MB and 0.0% CPU.</p></div>
 <div class="vid"><video muted loop playsinline preload="none" data-lazy poster="media/plugins.jpg" aria-label="tb plugin new, the widget opens, then a config edit hot-reloads"><source src="media/plugins.webm" type="video/webm"><source src="media/plugins.mp4" type="video/mp4"></video><div class="cap">Scaffold, open, edit: hot reload.</div></div></div>
 </section>
@@ -135,8 +135,8 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <section>
 <h2>Is it for you?</h2>
 <div class="two" style="margin-top:20px">
-<div class="card"><h4>For you if</h4><ul><li>you live in zsh on a Mac</li><li>you like blocks and panes</li><li>you care what your terminal costs</li><li>you want to bend your tools</li></ul></div>
-<div class="card"><h4>Not for you if</h4><ul><li>you need Linux or Windows (macOS only for now)</li><li>you want AI in the terminal (there is none, by design)</li><li>you need a signed, notarized installer today</li></ul></div>
+<div class="card"><h4>For you if</h4><ul><li>you live in zsh on a Mac</li><li>you like blocks and panes</li><li>you care what your terminal emulator costs</li><li>you want to bend your tools</li></ul></div>
+<div class="card"><h4>Not for you if</h4><ul><li>you need Linux or Windows (macOS only for now)</li><li>you want AI built into your terminal emulator (there is none, by design)</li><li>you need a signed, notarized installer today</li></ul></div>
 </div>
 </section>
 
@@ -159,7 +159,7 @@ cargo run --release            # or scripts/bundle.sh --open for a .app</pre></d
 </section>
 
 <footer>
-<div>tblocked, "a blocky terminal". Command: <code>tb</code>. <a href="https://github.com/Andreeastroem/tblocked">GitHub</a> · <a href="https://github.com/Andreeastroem/tblocked/releases">Releases</a> · <a href="https://github.com/Andreeastroem/tblocked/issues">Issues</a></div>
+<div>tblocked, "a blocky terminal emulator". Command: <code>tb</code>. <a href="https://github.com/Andreeastroem/tblocked">GitHub</a> · <a href="https://github.com/Andreeastroem/tblocked/releases">Releases</a> · <a href="https://github.com/Andreeastroem/tblocked/issues">Issues</a></div>
 <div style="margin-top:6px">Videos are recorded from the real app, running a sample project.</div>
 </footer>
 </div>
