@@ -151,7 +151,7 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <p><a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download the latest release</a></p>
 <ol>
 <li>Unzip and drag <b>tblocked.app</b> to Applications.</li>
-<li>First launch: right-click → <b>Open</b>, or remove the quarantine flag:
+<li>First launch: macOS will say it can't verify the developer. Open <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>, or remove the quarantine flag first:
 <pre>xattr -dr com.apple.quarantine /Applications/tblocked.app</pre></li>
 <li>Plugins need whatever they're written in; macOS ships <code>python3</code> only with the Xcode command-line tools.</li>
 </ol>
