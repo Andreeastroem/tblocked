@@ -13,6 +13,8 @@
 //!   --type <text>       once the shell is idle, type `text` into the editor (\t = Tab,
 //!                       \n = ↩); for visual checks of the editor
 //!   --exit-after <secs> quit by itself after that long
+//!   --script <file>     play timed steps (type, wait, action…) once the shell is ready; see script.rs
+//!   --fullscreen        start borderless fullscreen (for screen recordings)
 //!   --stats             print counters as one JSON line on stdout at exit
 //!   --snapshot <png>    at exit, render the last frame offscreen into a PNG
 //!   --action <name>     dispatch an action at startup (names as in `[keys]`, e.g.
@@ -31,6 +33,8 @@ use std::time::{Duration, Instant};
 use tb_app::{App, AppOptions, InputEvent, Key, Mods, MouseButton};
 use tb_layout::Dir;
 use tb_render::Renderer;
+mod script;
+
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::MouseButton as WButton;
@@ -47,6 +51,8 @@ struct Args {
     typed: Option<String>,
     exit_after: Option<Duration>,
     stats: bool,
+    fullscreen: bool,
+    script: Option<std::path::PathBuf>,
     snapshot: Option<std::path::PathBuf>,
     config: Option<std::path::PathBuf>,
     no_session: bool,
@@ -66,6 +72,8 @@ fn parse_args() -> Result<Args, String> {
                 args.exit_after = Some(Duration::from_secs_f64(s));
             }
             "--stats" => args.stats = true,
+            "--fullscreen" => args.fullscreen = true,
+            "--script" => args.script = Some(it.next().ok_or("--script needs a file")?.into()),
             "--snapshot" => args.snapshot = Some(it.next().ok_or("--snapshot needs a path")?.into()),
             "--config" => args.config = Some(it.next().ok_or("--config needs a path")?.into()),
             "--no-session" => args.no_session = true,
@@ -79,7 +87,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tblocked [--config <path>] [--no-session] [--action <name>]… [--run <cmd>]… [--then <name>]… [--type <text>] [--exit-after <secs>] [--stats] [--snapshot <png>]"
+                    "usage: tblocked [--config <path>] [--no-session] [--action <name>]… [--run <cmd>]… [--then <name>]… [--type <text>] [--exit-after <secs>] [--stats] [--fullscreen] [--script <file>] [--snapshot <png>]"
                 );
                 std::process::exit(0);
             }
@@ -90,6 +98,7 @@ fn parse_args() -> Result<Args, String> {
         || args.typed.is_some()
         || args.exit_after.is_some()
         || args.snapshot.is_some()
+        || args.script.is_some()
         || !args.actions.is_empty()
         || !args.then.is_empty();
     args.no_session |= measuring;
@@ -173,6 +182,7 @@ struct Main {
     running: Option<Running>,
     started: Instant,
     exit_at: Option<Instant>,
+    script: Option<script::Script>,
     exiting: bool,
     mods: ModifiersState,
     lalt: bool,
@@ -294,6 +304,71 @@ impl Main {
     }
 
     /// After anything that may have changed app state: quit, config, redraw.
+    /// Advance `--script`: run every step that is due (or the next typed character).
+    fn drive_script(&mut self, el: &ActiveEventLoop) {
+        let (Some(r), Some(sc)) = (&mut self.running, &mut self.script) else { return };
+        let idle = r.app.terminal_pane().is_some_and(|p| p.idle_at_prompt());
+        if !sc.started {
+            if !idle {
+                return;
+            }
+            sc.started = true;
+            sc.due = Instant::now();
+        }
+        let mut dirty = false;
+        let mut quit = false;
+        loop {
+            let now = Instant::now();
+            if now < sc.due {
+                break;
+            }
+            if let Some(c) = sc.chars.pop_front() {
+                r.app.handle(InputEvent::Key {
+                    key: Key::Char(c.to_string()),
+                    text: Some(c.to_string()),
+                    mods: Mods::default(),
+                });
+                sc.due = now + sc.char_delay();
+                dirty = true;
+                break;
+            }
+            let Some(step) = sc.steps.pop_front() else { break };
+            match step {
+                script::Step::Wait(s) => sc.due = now + Duration::from_secs_f64(s),
+                script::Step::WaitIdle => {
+                    if !idle {
+                        sc.steps.push_front(script::Step::WaitIdle);
+                        sc.due = now + Duration::from_millis(100);
+                        break;
+                    }
+                }
+                script::Step::Type(t) => sc.chars.extend(t.chars()),
+                script::Step::Enter => {
+                    r.app.handle(InputEvent::Key { key: Key::Enter, text: Some("\n".into()), mods: Mods::default() });
+                    dirty = true;
+                    // The shell needs a moment to leave the prompt before wait_idle can mean anything.
+                    sc.due = now + Duration::from_millis(250);
+                }
+                script::Step::Speed(ms) => sc.char_ms = ms,
+                script::Step::Action(a) => {
+                    r.relayout();
+                    r.app.dispatch(a);
+                    r.relayout();
+                    dirty = true;
+                }
+                script::Step::Exit => {
+                    quit = true;
+                    break;
+                }
+            }
+        }
+        if quit {
+            self.exit(el);
+        } else if dirty {
+            self.after(el, true);
+        }
+    }
+
     fn after(&mut self, el: &ActiveEventLoop, redraw: bool) {
         let Some(r) = &mut self.running else { return };
         if r.app.quit {
@@ -392,7 +467,7 @@ impl ApplicationHandler<Wake> for Main {
             .map(|(c, _)| c.general)
             .unwrap_or_default();
         self.frame_min = Duration::from_secs_f64(1.0 / general.max_fps as f64);
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title("tblocked")
             .with_inner_size(LogicalSize::new(980.0, 620.0))
             .with_min_inner_size(LogicalSize::new(420.0, 260.0))
@@ -400,6 +475,9 @@ impl ApplicationHandler<Wake> for Main {
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
             .with_option_as_alt(option_as_alt(&general.option_as_meta));
+        if self.args.fullscreen {
+            attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -600,8 +678,10 @@ impl ApplicationHandler<Wake> for Main {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.drive_script(el);
         let timer = self.running.as_ref().and_then(|r| r.app.next_deadline());
-        let next = [timer, self.exit_at, self.redraw_at].into_iter().flatten().min();
+        let script_due = self.script.as_ref().filter(|s| s.started && s.pending()).map(|s| s.due);
+        let next = [timer, self.exit_at, self.redraw_at, script_due].into_iter().flatten().min();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -658,8 +738,16 @@ fn main() {
     };
     tb_ui::set_clock(tb_platform::time::local_hms);
     let started = Instant::now();
+    let script = match args.script.as_deref().map(script::Script::load).transpose() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tblocked: {e}");
+            std::process::exit(2);
+        }
+    };
     let mut main = Main {
         exit_at: args.exit_after.map(|d| started + d),
+        script,
         args,
         proxy: event_loop.create_proxy(),
         wake_pending: Arc::new(AtomicBool::new(false)),

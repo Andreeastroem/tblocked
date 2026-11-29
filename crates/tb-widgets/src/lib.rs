@@ -373,6 +373,9 @@ impl Collector {
 
     fn processes_view(&self) -> ViewNode {
         let ready = self.proc_samples >= 2;
+        if std::env::var_os("TB_DEMO_PROCS").is_some() {
+            return demo_processes(self.proc_samples);
+        }
         // The busiest by cpu and the biggest by memory (so sorting by either column is
         // right); the pane scrolls through them and the app orders the rows.
         let mut by_cpu: Vec<_> = self.sys.processes().values().collect();
@@ -406,6 +409,40 @@ impl Collector {
             actions: None,
         }
     }
+}
+
+/// Canned, gently moving process rows for promo footage (`TB_DEMO_PROCS=1`): the real list
+/// shows whatever the recording machine happens to run.
+fn demo_processes(tick: u32) -> ViewNode {
+    const ROWS: [(&str, f64, f64, u32); 12] = [
+        ("rustc", 38.0, 912e6, 41822),
+        ("cargo", 6.0, 118e6, 41790),
+        ("rust-analyzer", 9.0, 1.4e9, 40117),
+        ("node", 7.0, 412e6, 39930),
+        ("postgres", 3.0, 188e6, 1204),
+        ("redis-server", 1.0, 36e6, 1190),
+        ("nginx", 1.0, 22e6, 1177),
+        ("docker", 4.0, 640e6, 1311),
+        ("tb", 1.0, 131e6, 42001),
+        ("zsh", 0.0, 6e6, 42010),
+        ("ssh-agent", 0.0, 4e6, 811),
+        ("launchd", 0.0, 12e6, 1),
+    ];
+    let rows = ROWS
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, cpu, mem, pid))| {
+            let wob = (((tick as usize + i * 7) % 11) as f64 - 5.0) * 0.12;
+            let c = (cpu * (1.0 + wob)).max(0.0);
+            vec![
+                Cell::Plain(name.into()),
+                Cell::Toned { text: format!("{c:.0}%"), tone: Some(tone_for(c)) },
+                Cell::Plain(compact_bytes(mem)),
+                Cell::Plain(pid.to_string()),
+            ]
+        })
+        .collect();
+    ViewNode::Table { columns: vec!["process".into(), "cpu".into(), "mem".into(), "pid".into()], rows, actions: None }
 }
 
 /// Rows taken from each of the cpu and memory rankings.
