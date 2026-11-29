@@ -8,6 +8,7 @@
 //! wait 1.2          # pause, seconds
 //! type git status   # typed into the editor one character at a time
 //! enter             # press ↩
+//! key esc           # esc | up | down | space | tab | backspace
 //! wait_idle         # until the shell is back at a prompt
 //! action split_right  # any keymap action (as in --action)
 //! exit              # quit
@@ -21,6 +22,7 @@ pub enum Step {
     WaitIdle,
     Type(String),
     Enter,
+    Key(tb_app::Key),
     Speed(u64),
     Action(tb_app::Action),
     Exit,
@@ -51,6 +53,15 @@ impl Script {
                 "wait_idle" => Step::WaitIdle,
                 "type" => Step::Type(rest.to_string()),
                 "enter" => Step::Enter,
+                "key" => Step::Key(match rest.trim() {
+                    "esc" => tb_app::Key::Escape,
+                    "up" => tb_app::Key::Up,
+                    "down" => tb_app::Key::Down,
+                    "space" => tb_app::Key::Space,
+                    "tab" => tb_app::Key::Tab,
+                    "backspace" => tb_app::Key::Backspace,
+                    _ => return Err(bad("key: esc|up|down|space|tab|backspace")),
+                }),
                 "speed" => Step::Speed(rest.trim().parse().map_err(|_| bad("speed needs milliseconds"))?),
                 "action" => Step::Action(tb_app::Action::parse(rest.trim()).ok_or_else(|| bad("unknown action"))?),
                 "exit" => Step::Exit,

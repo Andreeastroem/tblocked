@@ -349,6 +349,10 @@ impl Main {
                     // The shell needs a moment to leave the prompt before wait_idle can mean anything.
                     sc.due = now + Duration::from_millis(250);
                 }
+                script::Step::Key(k) => {
+                    r.app.handle(InputEvent::Key { key: k, text: None, mods: Mods::default() });
+                    dirty = true;
+                }
                 script::Step::Speed(ms) => sc.char_ms = ms,
                 script::Step::Action(a) => {
                     r.relayout();
