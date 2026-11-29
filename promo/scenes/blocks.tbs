@@ -1,0 +1,37 @@
+# Blocks: failure, fold, block selection, search.
+speed 52
+wait 5
+type cd atlas
+enter
+wait_idle
+wait 0.6
+type atlas test
+enter
+wait_idle
+wait 1.4
+type cat server.log
+enter
+wait_idle
+wait 1.8
+action select_prev_block
+wait 1.0
+key space
+wait 1.6
+key space
+wait 1.2
+key up
+wait 1.4
+key esc
+wait 0.6
+type git log --oneline
+enter
+wait_idle
+wait 1.2
+action search
+wait 0.5
+type FAILED
+wait 0.6
+enter
+wait 2.4
+key esc
+wait 1.5

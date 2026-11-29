@@ -1,0 +1,53 @@
+# Glass: presets through the palette, then the live drawer.
+speed 52
+wait 5
+type cd atlas
+enter
+wait_idle
+type git log --oneline
+enter
+wait_idle
+action split_right
+wait 0.5
+action widget_cpu
+wait 1.4
+action palette
+wait 0.5
+type theme preset
+wait 0.7
+enter
+wait 0.9
+key down
+wait 0.2
+enter
+wait 2.2
+action palette
+wait 0.5
+type theme preset
+wait 0.7
+enter
+wait 0.9
+key down
+wait 0.2
+key down
+wait 0.2
+enter
+wait 2.2
+action palette
+wait 0.5
+type theme preset
+wait 0.7
+enter
+wait 0.9
+key down
+wait 0.2
+key down
+wait 0.2
+key down
+wait 0.2
+key down
+wait 0.2
+enter
+wait 2.2
+action theme_drawer
+wait 3

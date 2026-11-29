@@ -1,0 +1,18 @@
+# Speed: a million lines, searched.
+speed 52
+wait 5
+type cd atlas
+enter
+wait_idle
+type seq 1 1000000
+enter
+wait_idle
+wait 2
+action search
+wait 0.5
+type 999999
+wait 0.8
+enter
+wait 2.5
+key esc
+wait 1.5

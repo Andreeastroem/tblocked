@@ -1,0 +1,19 @@
+# Plugins: scaffold, open as a widget, edit config, hot reload.
+speed 48
+wait 5
+type tb plugin new uptime
+enter
+wait_idle
+wait 1.6
+type tb plugin list
+enter
+wait_idle
+wait 1.8
+action plugin_widget_0
+wait 2.6
+action focus_left
+wait 0.5
+type sed -i '' 's/hello/written by an agent/' ~/.tb-plugins/uptime/plugin.toml
+enter
+wait_idle
+wait 4

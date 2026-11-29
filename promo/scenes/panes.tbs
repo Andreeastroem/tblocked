@@ -1,0 +1,24 @@
+# Panes & widgets: rail widgets split the focused pane, magnify, palette.
+speed 52
+wait 5
+type cd atlas
+enter
+wait_idle
+type git log --oneline
+enter
+wait_idle
+wait 1.2
+action widget_cpu
+wait 2.0
+action widget_processes
+wait 2.4
+action magnify
+wait 2.6
+action magnify
+wait 1.4
+action palette
+wait 0.6
+type split
+wait 1.8
+key esc
+wait 2

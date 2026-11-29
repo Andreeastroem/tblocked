@@ -1,0 +1,34 @@
+# Hero loop: blocks pile up, a failure, a fold, then panes + magnify + theme.
+speed 58
+wait 5
+type cd atlas
+enter
+wait_idle
+wait 0.5
+type git log --oneline
+enter
+wait_idle
+wait 0.7
+type atlas build
+enter
+wait_idle
+wait 0.7
+type atlas test
+enter
+wait_idle
+wait 0.9
+type cat server.log
+enter
+wait_idle
+wait 1.6
+action split_right
+wait 0.8
+action widget_cpu
+wait 1.8
+action magnify
+wait 1.8
+action magnify
+wait 1.0
+action theme_drawer
+wait 2.5
+wait 30
