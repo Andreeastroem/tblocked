@@ -53,7 +53,7 @@ A plugin is a folder with `plugin.toml` and any program that speaks **newline-de
 - **Not for (say it):** Linux/Windows (macOS only for now), people who want AI built into the emulator (there is none, by design), anyone who needs a signed, notarized installer today.
 
 ## Availability & license (say it plainly)
-- macOS, Apple Silicon. Early: unsigned for now — right-click → Open, or `xattr -dr com.apple.quarantine /Applications/tblocked.app`.
+- macOS, Apple Silicon. Early: not notarized for now: Open Anyway in System Settings → Privacy & Security, or `xattr -dr com.apple.quarantine /Applications/tblocked.app`.
 - Source-available under **PolyForm Noncommercial 1.0.0**: free for personal use; not OSI "open source". Never call it open source.
 - Plugin runtimes: plugins need whatever they're written in (macOS ships python3 only with the Xcode command-line tools).
 

@@ -13,7 +13,7 @@ Other things it does: panes with magnify and a rail of widgets (CPU, memory, net
 
 I cared about cost: it renders only on damage, so it sits at 0.0% CPU when settled (~2.3 wakeups/s, the cursor blink). `seq 1 1000000` takes 1.3 s with a 164 MB peak, and search across 207k lines takes 2–12 ms. Idle memory is about 131 MB, of which ~80 MB is the GPU presentation surface, so lean and bounded, not tiny. Numbers and method are in bench/.
 
-Caveats: macOS on Apple Silicon only, unsigned for now (right-click → Open), zsh only. The license is PolyForm Noncommercial: source-available and free for personal use, not open source.
+Caveats: macOS on Apple Silicon only, not notarized for now (Open Anyway in System Settings), zsh only. The license is PolyForm Noncommercial: source-available and free for personal use, not open source.
 
 The demo videos on the site are recordings of the real app running a sample project. Feedback welcome, especially from people who live in zsh.
 
@@ -25,7 +25,7 @@ Built a terminal emulator in Rust. Highlights for this sub: render-on-damage wit
 ## r/commandline
 **Title:** A terminal emulator where every command is a block, but it's still plain zsh
 
-tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and uses OSC 133 marks to group each command + output into a block: exit status, duration, cwd, fold, filter lines, re-run, copy. Plus panes, a widget rail, glass themes. No AI, no account. macOS / Apple Silicon, unsigned for now, free for personal use (source-available). <link>
+tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and uses OSC 133 marks to group each command + output into a block: exit status, duration, cwd, fold, filter lines, re-run, copy. Plus panes, a widget rail, glass themes. No AI, no account. macOS / Apple Silicon, not notarized for now, free for personal use (source-available). <link>
 
 ## Short thread (X / Mastodon)
 1. I built a terminal emulator out of blocks. Native Rust, macOS. Every command is a block with exit status, duration and cwd. Failures get a red edge. [hero.mp4]
