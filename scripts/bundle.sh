@@ -14,7 +14,7 @@
 # (~/.config/tblocked, ~/Library/Application Support/tblocked), the same as `cargo run`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. "$HOME/.cargo/env" 2>/dev/null || true
+command -v cargo >/dev/null || . "$HOME/.cargo/env" 2>/dev/null || true
 
 open_app=0; build=1; dist=0
 for a in "$@"; do

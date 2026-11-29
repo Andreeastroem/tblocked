@@ -26,6 +26,7 @@ jobs:
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release create "$GITHUB_REF_NAME" "tblocked-${GITHUB_REF_NAME}-arm64.zip" \
+          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" "tblocked-${GITHUB_REF_NAME}-arm64.zip" $pre \
             --title "$GITHUB_REF_NAME" --generate-notes \
             --notes "Unsigned build (Apple Silicon). First launch: right-click → Open, or \`xattr -dr com.apple.quarantine tblocked.app\`. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."
