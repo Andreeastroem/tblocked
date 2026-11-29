@@ -45,7 +45,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>tb</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>${TB_VERSION:-0.0.0}</string>
+<key>CFBundleShortVersionString</key><string>${TB_VERSION:-$(scripts/bump.sh --current)}</string>
 <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD 2>/dev/null || echo dev)</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
