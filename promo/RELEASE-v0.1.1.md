@@ -4,7 +4,7 @@ A terminal emulator made of blocks. Native Rust for macOS (Apple Silicon).
 
 **Fixes since v0.1.0:** the v0.1.0 zip was reported by macOS as "damaged and can't be opened"; the app bundle is now properly signed (ad-hoc). If you downloaded v0.1.0, please use this one.
 
-**Install:** unzip `tblocked-v0.1.1-arm64.zip` and move `tblocked.app` to Applications. This build is **not notarized**: the first time, macOS says it cannot verify the developer. Click **Open Anyway** in System Settings → Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/tblocked.app`. The command is `tb`.
+**Install:** unzip `tblocked-v0.1.1-arm64.zip` and move `tblocked.app` to Applications. This build is **not notarized**, so macOS blocks the first launch ("Apple could not verify…"). Run `xattr -dr com.apple.quarantine /Applications/tblocked.app` once and open it normally, or try to open it, click **Done**, then System Settings → Privacy & Security → scroll to **Security** → **Open Anyway** (shown for about an hour after the blocked attempt). The command is `tb`.
 
 **What's in it**
 - Blocks: each command and its output is a block with exit status, duration, cwd and line count; failures get a red edge; fold, filter, re-run, copy; sticky headers and search (⌘F).
