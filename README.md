@@ -21,7 +21,7 @@ The command is `tb`.
 ## Install
 
 1. Download the zip from [Releases](https://github.com/Andreeastroem/tblocked/releases/latest), unzip, and move `tblocked.app` to Applications.
-2. Early builds are not notarized: the first time, macOS says it can't verify the developer. Click **Open Anyway** in System Settings → Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/tblocked.app` before opening.
+2. Early builds are not notarized, so macOS blocks the first launch ("Apple could not verify…"). Either run `xattr -dr com.apple.quarantine /Applications/tblocked.app` once and open the app normally, or try to open it, click **Done**, then go to System Settings → Privacy & Security, scroll to **Security** and click **Open Anyway** (shown for about an hour after the blocked attempt).
 3. Plugins need whatever they are written in; macOS ships `python3` only with the Xcode command-line tools.
 
 From source: `cargo run --release`, or `scripts/bundle.sh --open` for a `.app`.

@@ -29,4 +29,4 @@ jobs:
           pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" "tblocked-${GITHUB_REF_NAME}-arm64.zip" $pre \
             --title "$GITHUB_REF_NAME" --generate-notes \
-            --notes "Unsigned build (Apple Silicon). First launch: System Settings → Privacy & Security → Open Anyway, or \`xattr -dr com.apple.quarantine tblocked.app\`. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."
+            --notes "Unsigned build (Apple Silicon). First launch: run \`xattr -dr com.apple.quarantine tblocked.app\`, or try to open it once and then click Open Anyway in System Settings → Privacy & Security. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."
