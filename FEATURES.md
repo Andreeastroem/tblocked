@@ -252,6 +252,9 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 
 Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
 
+**Keys sent to running programs.** ⇧↩ sends `ESC CR`, the same as left-⌥↩, so a program like Claude Code can tell it apart from ↩ and insert a newline instead of submitting. Wave also gives ⇧↩ its own sequence. (Added 2026-11-29.)
+- 🟡 **Kitty keyboard protocol:** let programs push, pop and query it (`CSI > flags u`, `CSI < u`, `CSI ? u`); while it is on, encode ambiguous keys as `CSI codepoint;mods u`, e.g. ⇧↩ as `CSI 13;2u`, and keep ⌃I separate from Tab. This is the standard fix that Claude Code, neovim and helix use when a terminal supports it. Runtime cost is negligible: one small mode stack per pane.
+
 ## 13. Open questions (ask the user)
 1. ✅ **Platforms:** macOS only for v1, with a portable core: OS-specific code (vibrancy, PTY details, process info, key names) sits behind a thin platform seam so Linux stays cheap to add later. (Decided 2026-11-27.)
 2. ✅ **v1 scope:** the five phases in ARCHITECTURE.md §16 (0 skeleton · 1 core · 2 layout and look · 3 block power features · 4 extensibility); v1 = the end of Phase 4. (Decided 2026-11-28.)
