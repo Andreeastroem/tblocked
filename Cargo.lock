@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "tb-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "serde",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "tb-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "serde",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "tb-editor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "tb-io"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "polling",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "tb-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "tb-scene",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "tb-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "log",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "tb-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "regex-automata",
@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "tb-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "memmap2",
@@ -1872,11 +1872,11 @@ dependencies = [
 
 [[package]]
 name = "tb-scene"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "tb-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix 1.1.6",
  "tb-platform",
@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "tb-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "log",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "tb-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tb-app",
  "tb-config",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "tb-widgets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "sysinfo",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "tblocked"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "pollster",
