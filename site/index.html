@@ -77,7 +77,7 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 <a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download for macOS (Apple Silicon)</a>
 <a class="btn" href="https://github.com/Andreeastroem/tblocked">View on GitHub</a>
 </div>
-<p class="small">Source-available, free for personal use (PolyForm Noncommercial 1.0.0). Early and unsigned. <a href="#install">First-launch steps</a>.</p>
+<p class="small">Source-available, free for personal use (PolyForm Noncommercial 1.0.0). Early, not notarized. <a href="#install">First-launch steps</a>.</p>
 <div class="vid hv"><video autoplay muted loop playsinline preload="auto" poster="media/hero.jpg" aria-label="tblocked running a build, a failing test and a long log as blocks, then splitting a pane and opening the theme drawer"><source src="media/hero.webm" type="video/webm"><source src="media/hero.mp4" type="video/mp4"></video></div>
 <p class="small">Real recording of the app, running a sample project.</p>
 </header>
@@ -147,12 +147,12 @@ footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);fon
 
 <section id="install">
 <h2>Install</h2>
-<p class="lead">macOS on Apple Silicon. Early builds are unsigned.</p>
+<p class="lead">macOS on Apple Silicon. Early builds are not notarized.</p>
 <p><a class="btn p" href="https://github.com/Andreeastroem/tblocked/releases/latest">Download the latest release</a></p>
 <ol>
 <li>Unzip and drag <b>tblocked.app</b> to Applications.</li>
-<li>First launch: macOS will say it can't verify the developer. Open <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>, or remove the quarantine flag first:
-<pre>xattr -dr com.apple.quarantine /Applications/tblocked.app</pre></li>
+<li>First launch: builds aren't notarized yet, so macOS blocks the first open ("Apple could not verify…"). Remove the quarantine flag once, then open the app normally:
+<pre>xattr -dr com.apple.quarantine /Applications/tblocked.app</pre>Or try to open it, click <b>Done</b>, then open <b>System Settings → Privacy &amp; Security</b>, scroll to <b>Security</b> and click <b>Open Anyway</b> (it appears for about an hour after the blocked attempt).</li>
 <li>Plugins need whatever they're written in; macOS ships <code>python3</code> only with the Xcode command-line tools.</li>
 </ol>
 <details><summary>Build from source</summary>
