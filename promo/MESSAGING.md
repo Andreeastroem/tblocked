@@ -3,13 +3,15 @@
 Source for the site copy, video captions, README blurb and launch posts. Every claim here
 traces to `FEATURES.md` (☑️ accepted) or `bench/results.md` (measured, Apple M4, macOS 27,
 2026-11-28). **If a claim isn't on this page, don't put it on the site.**
+**Terminology:** tblocked is a terminal *emulator* (it emulates a terminal); say "terminal emulator" when naming what it is, "tblocked" when talking about the app, and plain "terminal" only for the environment you work in.
+
 
 ## Name, command, tagline
-- **tblocked** — "a blocky terminal". Command: `tb`.
-- Hero line: **A terminal made of blocks.**
+- **tblocked** — "a blocky terminal emulator". Command: `tb`.
+- Hero line: **A terminal emulator made of blocks.**
 - Sub line: Native Rust. Every command is a block. Glass themes, real panes, plugins an agent can write in one sitting. No AI, no account, no Electron.
-- Short (≤ 80 chars): *A native, block-based terminal for macOS. Lean, glassy, hackable.*
-- One-liner for HN/Reddit: *tblocked is a native Rust terminal with Warp-style blocks, Wave-style panes and widgets, and a plugin API simple enough that an agent can write a plugin in a single go. No AI, no Electron.*
+- Short (≤ 80 chars): *A native, block-based terminal emulator for macOS. Lean, glassy, hackable.*
+- One-liner for HN/Reddit: *tblocked is a native Rust terminal emulator with Warp-style blocks, Wave-style panes and widgets, and a plugin API simple enough that an agent can write a plugin in a single go. No AI, no Electron.*
 
 ## The five USPs (in order of pull)
 
@@ -33,7 +35,7 @@ Splits, magnify (⌘M / double-click header, 340 ms ease), a rail for CPU / memo
 Ten values make a theme; the rest is derived. Transparency, backdrop blur, mesh gradients. Live theme drawer (⌘,), five presets (glass night, aurora, sunset, paper, ember), hot-reloaded `config.toml`.
 
 ### 5. Plugins an agent can write
-A plugin is a folder with `plugin.toml` and any program that speaks **newline-delimited JSON on stdin/stdout** — Python, bash + jq, TypeScript. No SDK, no ABI, no crash can take the terminal down.
+A plugin is a folder with `plugin.toml` and any program that speaks **newline-delimited JSON on stdin/stdout** — Python, bash + jq, TypeScript. No SDK, no ABI, no crash can take tblocked down.
 `tb plugin new` → `tb plugin check` → `tb plugin schema` lets an agent scaffold, validate and fix a plugin without a human. Plugins add **widgets, palette commands, context chips, block actions and output decorations**. Hot reload on save.
 - Measured: a Python widget plugin costs ~5 MB and 0.0 % CPU.
 
@@ -47,8 +49,8 @@ A plugin is a folder with `plugin.toml` and any program that speaks **newline-de
 - Full keybinding list in-app (⌘/), all remappable.
 
 ## Who it's for / not for
-- **For:** people who live in zsh on a Mac, like blocks and panes, care what their terminal costs, and want to bend their tools.
-- **Not for (say it):** Linux/Windows (macOS only for now), people who want AI in the terminal (there is none, by design), anyone who needs a signed, notarized installer today.
+- **For:** people who live in zsh on a Mac, like blocks and panes, care what their terminal emulator costs, and want to bend their tools.
+- **Not for (say it):** Linux/Windows (macOS only for now), people who want AI built into the emulator (there is none, by design), anyone who needs a signed, notarized installer today.
 
 ## Availability & license (say it plainly)
 - macOS, Apple Silicon. Early: unsigned for now — right-click → Open, or `xattr -dr com.apple.quarantine /Applications/tblocked.app`.
@@ -58,7 +60,7 @@ A plugin is a folder with `plugin.toml` and any program that speaks **newline-de
 ## Video set (all recorded from the real app)
 | # | title | length | shows | captions |
 |---|---|---|---|---|
-| 0 | **Hero loop** | 12 s, silent loop | type, run, blocks pile up, split, magnify, theme swap | "A terminal made of blocks." |
+| 0 | **Hero loop** | 12 s, silent loop | type, run, blocks pile up, split, magnify, theme swap | "A terminal emulator made of blocks." |
 | 1 | **Blocks** | 20 s | run a failing command, red edge, re-run, fold a long output, ⌘F search | "Every command is a block." |
 | 2 | **Panes & widgets** | 20 s | split, rail widgets, magnify, layout open | "Your whole workspace, one key." |
 | 3 | **Glass** | 15 s | theme drawer, presets, sliders live | "Ten values. Infinite glass." |
