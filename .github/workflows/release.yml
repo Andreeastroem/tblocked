@@ -1,10 +1,22 @@
 name: release
+# The version in Cargo.toml ([workspace.package]) is the source of truth.
+#   - Merging a version bump into main (scripts/bump.sh opens that PR) tags v<version> and
+#     publishes it, unless that tag already exists.
+#   - Pushing a tag v* by hand still works (e.g. an -rc from a branch), but fails if the tag
+#     doesn't match Cargo.toml, so a released binary always reports its own version.
+# Versions with a suffix (0.2.0-rc1) publish as pre-releases.
 on:
   push:
+    branches: [main]
+    paths: ["Cargo.toml"]
     tags: ["v*"]
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   SHELL: /bin/zsh
@@ -14,19 +26,47 @@ jobs:
     runs-on: macos-latest   # Apple Silicon, arm64 only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked -- --test-threads=1
+      - name: Version
+        id: v
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(scripts/bump.sh --current)
+          tag="v$version"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version (run scripts/bump.sh first)"
+              exit 1
+            fi
+            echo "publish=1" >>"$GITHUB_OUTPUT"
+          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag already exists: nothing to release"
+            echo "publish=0" >>"$GITHUB_OUTPUT"
+          else
+            echo "publish=1" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.v.outputs.publish == '1'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.v.outputs.publish == '1'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.v.outputs.publish == '1'
+        run: cargo test --workspace --locked -- --test-threads=1
       - name: Bundle
-        run: TB_VERSION="${GITHUB_REF_NAME#v}" scripts/bundle.sh --dist
+        if: steps.v.outputs.publish == '1'
+        run: scripts/bundle.sh --dist
       # Unsigned for now. To sign + notarize, add a codesign/notarytool/stapler step here
       # using repo secrets (Developer ID cert, Apple ID, team ID, app-specific password).
       - name: Zip
-        run: ditto -c -k --keepParent target/tblocked.app "tblocked-${GITHUB_REF_NAME}-arm64.zip"
+        if: steps.v.outputs.publish == '1'
+        run: ditto -c -k --keepParent target/tblocked.app "tblocked-${{ steps.v.outputs.tag }}-arm64.zip"
       - name: Publish
-        env: { GH_TOKEN: "${{ github.token }}" }
+        if: steps.v.outputs.publish == '1'
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ steps.v.outputs.tag }}" }
+        # On a main push this also creates the tag, at the merged commit. (A tag made with
+        # the workflow token doesn't trigger this workflow again.)
         run: |
-          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" "tblocked-${GITHUB_REF_NAME}-arm64.zip" $pre \
-            --title "$GITHUB_REF_NAME" --generate-notes \
+          pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
+          gh release create "$TAG" "tblocked-$TAG-arm64.zip" $pre --target "$GITHUB_SHA" \
+            --title "$TAG" --generate-notes \
             --notes "Unsigned build (Apple Silicon). First launch: run \`xattr -dr com.apple.quarantine tblocked.app\`, or try to open it once and then click Open Anyway in System Settings → Privacy & Security. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."
