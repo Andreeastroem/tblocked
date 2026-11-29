@@ -33,7 +33,7 @@ tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and
 3. Lean on purpose: 0.0% CPU when settled, 1M lines of `seq` in 1.3 s, search across 207k lines in 2–12 ms. ~131 MB idle (80 MB of it GPU surface). [speed.mp4]
 4. Panes, magnify, a rail of widgets, glass themes with a live drawer. [panes.mp4] [glass.mp4]
 5. Plugins are a folder + any program speaking JSON on stdio. `tb plugin new/check/schema` so an agent can write one. [plugins.mp4]
-6. macOS, Apple Silicon, unsigned for now. Source-available, free for personal use. <site link>
+6. macOS, Apple Silicon, not notarized for now. Source-available, free for personal use. <site link>
 
 ## Before posting
 - Cut a full release tag so the Download button works.
