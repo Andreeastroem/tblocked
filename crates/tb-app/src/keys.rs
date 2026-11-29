@@ -37,6 +37,9 @@ pub fn encode(key: &Key, text: Option<&str>, m: &Mods, modes: &Modes) -> Option<
         v
     };
     let bytes = match key {
+        // ⇧↩ sends ESC CR (like ⌥↩), so TUIs such as Claude Code can tell it from ↩
+        // and insert a newline. The kitty keyboard protocol would be the full fix.
+        Key::Enter if m.shift => vec![0x1b, b'\r'],
         Key::Enter => meta(vec![b'\r']),
         Key::Tab if m.shift => b"\x1b[Z".to_vec(),
         Key::Tab => meta(vec![b'\t']),
@@ -143,6 +146,12 @@ mod tests {
         assert_eq!(enc(Key::Char("c".into()), None, Mods { ctrl: true, ..Default::default() }), [3]);
         assert_eq!(enc(Key::Enter, None, Mods::default()), b"\r");
         assert_eq!(enc(Key::Backspace, None, Mods::default()), [0x7f]);
+    }
+
+    #[test]
+    fn shift_enter_differs_from_enter() {
+        assert_eq!(enc(Key::Enter, None, Mods { shift: true, ..Default::default() }), b"\x1b\r");
+        assert_eq!(enc(Key::Enter, None, Mods { alt_left: true, ..Default::default() }), b"\x1b\r");
     }
 
     #[test]
