@@ -1,6 +1,6 @@
 # tblocked — feature spec
 
-*tblocked: a blocky terminal.*
+*tblocked: a blocky terminal emulator.*
 
 A personal, native terminal emulator written in Rust: block-based like Warp, with Wave-style widgets and panes, and lean on resources.
 This file is the **source of truth for what to build** (rules and decisions). **`demos/07-tblocked.html`** is the reference for how it all looks and interacts. Turn on **§** in its rail to see which section each region implements. Where this spec and the demo disagree, the spec wins. (`demos/archive/` holds the earlier topic demos.)
@@ -125,7 +125,7 @@ radius = 10
 - Agents can write them in any language (Python, TypeScript, bash + jq).
 - They can be tested by running them.
 - There is no SDK or ABI to build against.
-- A crashing plugin cannot take the terminal down.
+- A crashing plugin cannot take tblocked down.
 
 Alternatives considered and rejected for now:
 - WASM components: typed and sandboxed, but the toolchain is fiddly for agents.
