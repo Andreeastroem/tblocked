@@ -20,12 +20,12 @@ The demo videos on the site are recordings of the real app running a sample proj
 ## r/rust
 **Title:** tblocked: a block-based terminal emulator in Rust (wgpu/Metal, plugins over NDJSON)
 
-Built a terminal emulator in Rust. Highlights for this sub: render-on-damage with wgpu on Metal (0.0% CPU settled), OSC 133 shell integration over a PTY, bounded scrollback per pane, and a plugin host where plugins are separate processes speaking NDJSON on stdio (so a plugin crash can't take the emulator down; hidden-tab plugins are SIGSTOPped). Measurements are in bench/results.md. macOS only, source-available (PolyForm Noncommercial), not open source. Repo + videos: <link>
+Built a terminal emulator in Rust. Highlights for this sub: render-on-damage with wgpu on Metal (0.0% CPU settled), OSC 133 shell integration over a PTY, bounded scrollback per pane, and a plugin host where plugins are separate processes speaking NDJSON on stdio (so a plugin crash can't take the emulator down; hidden-tab plugins are SIGSTOPped). Measurements are in bench/results.md. macOS only, source-available (PolyForm Noncommercial), not open source. Repo + videos: https://github.com/Andreeastroem/tblocked
 
 ## r/commandline
 **Title:** A terminal emulator where every command is a block, but it's still plain zsh
 
-tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and uses OSC 133 marks to group each command + output into a block: exit status, duration, cwd, fold, filter lines, re-run, copy. Plus panes, a widget rail, glass themes. No AI, no account. macOS / Apple Silicon, not notarized for now, free for personal use (source-available). <link>
+tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and uses OSC 133 marks to group each command + output into a block: exit status, duration, cwd, fold, filter lines, re-run, copy. Plus panes, a widget rail, glass themes. No AI, no account. macOS / Apple Silicon, not notarized for now, free for personal use (source-available). https://github.com/Andreeastroem/tblocked
 
 ## Short thread (X / Mastodon)
 1. I built a terminal emulator out of blocks. Native Rust, macOS. Every command is a block with exit status, duration and cwd. Failures get a red edge. [hero.mp4]
@@ -33,7 +33,7 @@ tblocked keeps your normal zsh (no slash commands, nothing intercepts input) and
 3. Lean on purpose: 0.0% CPU when settled, 1M lines of `seq` in 1.3 s, search across 207k lines in 2–12 ms. ~131 MB idle (80 MB of it GPU surface). [speed.mp4]
 4. Panes, magnify, a rail of widgets, glass themes with a live drawer. [panes.mp4] [glass.mp4]
 5. Plugins are a folder + any program speaking JSON on stdio. `tb plugin new/check/schema` so an agent can write one. [plugins.mp4]
-6. macOS, Apple Silicon, not notarized for now. Source-available, free for personal use. <site link>
+6. macOS, Apple Silicon, not notarized for now. Source-available, free for personal use. https://andreeastroem.github.io/tblocked/
 
 ## Before posting
 - Cut a full release tag so the Download button works.
