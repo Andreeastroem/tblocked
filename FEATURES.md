@@ -257,6 +257,7 @@ Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
 
 ## 13. Open questions (ask the user)
 1. ✅ **Platforms:** macOS only for v1, with a portable core: OS-specific code (vibrancy, PTY details, process info, key names) sits behind a thin platform seam so Linux stays cheap to add later. (Decided 2026-11-27.)
+   - ✅ **Linux port started** (branch `linux`, 2026-11-30). x86_64 only; Wayland and X11 both; ⌘ shortcuts become **Ctrl+Shift** (like most Linux terminals; Alt stays Meta for zsh); glass keeps the in-app blur, no see-through window in v1. Tested without Linux hardware: GitHub Actions first (build, clippy, tests, `--snapshot` under xvfb + Mesa lavapipe), then a local Lima VM. Beta until someone runs it on real hardware.
 2. ✅ **v1 scope:** the five phases in ARCHITECTURE.md §16 (0 skeleton · 1 core · 2 layout and look · 3 block power features · 4 extensibility); v1 = the end of Phase 4. (Decided 2026-11-28.)
 3. ✅ **Tab completion: hybrid.** Paths, commands and history are completed in-process, instantly. Argument completion (git, kubectl, ssh hosts…) asks the pane's own idle zsh through a hidden widget from our shell integration; no extra process. The zsh part may land after Phase 1. (Decided 2026-11-27; mechanism in ARCHITECTURE.md.)
 4. ✅ **Session restore: layout + cwds.** Tabs, split tree, sizes, pane types, titles and each terminal's cwd come back with fresh shells (same serializer as layout templates). Scrollback is not restored. (Decided 2026-11-27.)

@@ -12,3 +12,8 @@ swash.workspace = true
 bytemuck.workspace = true
 memmap2.workspace = true
 pollster.workspace = true
+
+# Linux: Vulkan (also Mesa's software lavapipe, used in CI) and GL as a fallback for
+# drivers and VMs without Vulkan. macOS stays Metal-only (the workspace default).
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
