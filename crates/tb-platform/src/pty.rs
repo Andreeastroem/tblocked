@@ -113,6 +113,15 @@ impl Pty {
         Ok(rustix::io::write(&self.master, bytes)?)
     }
 
+    /// The program in the foreground reads keys itself: it turned off line editing
+    /// (raw or cbreak mode: claude, fzf, REPLs, ssh) or echo (a password prompt). The
+    /// master side reports the slave's settings. One `tcgetattr`, no allocation.
+    pub fn wants_keys(&self) -> bool {
+        use rustix::termios::LocalModes;
+        rustix::termios::tcgetattr(&self.master)
+            .is_ok_and(|t| !t.local_modes.contains(LocalModes::ICANON) || !t.local_modes.contains(LocalModes::ECHO))
+    }
+
     /// Non-blocking read into `buf`.
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         Ok(rustix::io::read(&self.master, buf)?)

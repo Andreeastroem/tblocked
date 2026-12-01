@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked · move panes</title>
+<style>
+  :root {
+    --accent: #7aa2f7; --accent-2: #bb9af7; --fg: #d7dae0; --fg-dim: #7d8496;
+    --ok: #9ece6a; --err: #f7768e; --warn: #e0af68;
+    --border: rgba(255,255,255,.1); --pane-bg: rgba(20,24,36,.55); --alt-bg: rgba(20,24,36,.96);
+    --gap: 8px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg); overflow: hidden;
+    background: radial-gradient(at 12% 18%, #3b2f6b 0, transparent 55%), radial-gradient(at 88% 22%, #1f4f6b 0, transparent 50%),
+                radial-gradient(at 50% 95%, #4a2a4f 0, transparent 55%), #0d1018;
+    display: flex; flex-direction: column;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .top { display: flex; align-items: center; gap: 10px; padding: 8px 12px; flex: none; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 4px; }
+  .tab { padding: 3px 12px; border-radius: 7px; border: 1px solid var(--border); background: rgba(255,255,255,.04); color: var(--fg-dim); transition: background .15s, border-color .15s; }
+  .tab.on { color: var(--fg); background: rgba(122,162,247,.14); border-color: rgba(122,162,247,.4); }
+  .tab.drop { background: rgba(122,162,247,.35); border-color: var(--accent); color: var(--fg); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button { padding: 3px 10px; color: var(--fg-dim); }
+  .seg button.on { background: rgba(187,154,247,.18); color: var(--fg); }
+  .spacer { flex: 1; }
+  .hint { color: var(--fg-dim); font-size: 12px; }
+  kbd { font: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: rgba(255,255,255,.05); }
+
+  .stage { position: relative; flex: 1; margin: 0 12px 8px; min-height: 0; }
+  .pane {
+    position: absolute; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+    background: var(--pane-bg); border: 1px solid var(--border);
+    backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3);
+    transition: left .22s ease-out, top .22s ease-out, width .22s ease-out, height .22s ease-out, opacity .15s, border-color .15s;
+  }
+  .pane.focus { border-color: rgba(122,162,247,.55); box-shadow: 0 0 0 1px rgba(122,162,247,.25); }
+  .pane.dragging { opacity: .35; }
+  .phead { flex: none; display: flex; align-items: center; gap: 8px; padding: 3px 10px; border-bottom: 1px solid var(--border);
+    background: rgba(255,255,255,.03); cursor: grab; user-select: none; touch-action: none; }
+  .phead:active { cursor: grabbing; }
+  .num { color: var(--fg-dim); font-size: 11px; }
+  .pico { color: var(--accent-2); }
+  .ptitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .psub { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .hbtns { color: var(--fg-dim); display: flex; gap: 6px; flex: none; }
+  .pbody { flex: 1; padding: 8px 12px; overflow: hidden; white-space: pre; color: var(--fg-dim); font-size: 12px; }
+  .pbody b { color: var(--fg); font-weight: normal; }
+
+  /* drop feedback */
+  .zones { position: absolute; pointer-events: none; border-radius: 10px; overflow: hidden; }
+  .zones svg { width: 100%; height: 100%; display: block; }
+  .zones path { fill: rgba(122,162,247,.05); stroke: rgba(255,255,255,.12); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .zones path.hot { fill: rgba(122,162,247,.22); stroke: var(--accent); }
+  .zones path.swap.hot { fill: rgba(187,154,247,.28); stroke: var(--accent-2); }
+  .ph { position: absolute; pointer-events: none; border: 2px dashed var(--accent); border-radius: 10px;
+    background: rgba(122,162,247,.14); transition: all .12s ease-out; display: none; }
+  .ph.swap { border-color: var(--accent-2); background: rgba(187,154,247,.14); }
+  .ph2 { position: absolute; pointer-events: none; border: 2px dashed var(--accent-2); border-radius: 10px; display: none; }
+  .label { position: absolute; pointer-events: none; padding: 1px 8px; border-radius: 6px; background: var(--alt-bg);
+    border: 1px solid var(--border); font-size: 11px; color: var(--fg); white-space: nowrap; display: none; transform: translate(-50%, -50%); z-index: 5; }
+  .edge { position: absolute; pointer-events: none; background: rgba(122,162,247,.0); border-radius: 6px; transition: background .12s; }
+  .edge.show { background: rgba(122,162,247,.08); outline: 1px dashed rgba(122,162,247,.35); }
+  .edge.hot { background: rgba(122,162,247,.3); outline: 1px solid var(--accent); }
+  .ghost { position: fixed; pointer-events: none; z-index: 10; padding: 3px 10px; border-radius: 7px; background: var(--alt-bg);
+    border: 1px solid rgba(122,162,247,.5); box-shadow: 0 8px 24px rgba(0,0,0,.4); display: none; transform: translate(12px, 10px); }
+
+  .bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 12px; padding: 0 12px 12px; max-height: 38vh; }
+  .card { border: 1px solid var(--border); border-radius: 10px; background: var(--alt-bg); padding: 10px 12px; overflow: auto; font-size: 12px; }
+  .card h3 { margin: 0 0 6px; font-size: 12px; color: var(--accent); font-weight: normal; }
+  .tree { white-space: pre; color: var(--fg-dim); }
+  .tree b { color: var(--fg); font-weight: normal; }
+  .log { color: var(--fg-dim); }
+  ol { margin: 0; padding-left: 20px; } li { margin-bottom: 5px; }
+  li b { color: var(--fg); font-weight: normal; }
+  @media (max-width: 760px) { .bottom { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="tabs" id="tabs"></div>
+  <span class="hint">drop zones:</span>
+  <div class="seg" id="variant">
+    <button data-v="a" class="on" title="4 edge zones + centre swap, plus strips along the tab edges">A · edges + swap</button>
+    <button data-v="b" title="Wave's 7 zones: inline before/after, out-of-line inner/outer, swap">B · Wave's 7</button>
+  </div>
+  <div class="spacer"></div>
+  <span class="hint">drag a pane <b>header</b> · <kbd>Esc</kbd> cancels · click a pane, then <kbd>⌃⇧⌘</kbd>/<kbd>⌥⇧</kbd><kbd>←→↑↓</kbd> swaps</span>
+  <button class="tab" id="reset">reset</button>
+</div>
+<div class="stage" id="stage"></div>
+<div class="bottom">
+  <div class="card"><h3>split tree (tb-layout)</h3><div class="tree" id="tree"></div><div class="log" id="log"></div></div>
+  <div class="card">
+    <h3>questions</h3>
+    <ol>
+      <li><b>Zones:</b> A (4 edges + centre swap + tab-edge strips) or B (Wave's 7 zones, where the outer half of a side moves the pane one level up)? Try making pane 5 span the whole bottom in each.</li>
+      <li><b>Swap zone size:</b> the centre box is 40% × 40% of the target here (Wave uses a fifth). Bigger, smaller, or fine?</li>
+      <li><b>Tab-edge strips (A):</b> drop near the edge of the whole tab to put the pane along that full edge. Keep, or drop them?</li>
+      <li><b>Onto another tab:</b> drop on a tab in the tab bar to move the pane there (split right of its last pane). Want it, and should a pane dropped on <b>＋</b> open as a new tab?</li>
+      <li><b>Sizes:</b> an edge drop takes half the target's space; a tab-edge drop takes a third. OK?</li>
+    </ol>
+  </div>
+</div>
+<div class="ph" id="ph"></div><div class="ph2" id="ph2"></div>
+<div class="label" id="label"></div>
+<div class="ghost" id="ghost"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const stage = $('stage');
+  const GAP = 8, EDGE = 22;
+
+  // ------------------------------------------------------------- content
+  const INFO = {
+    1: { ico: '›_', title: 'zsh', sub: '~/code/tblocked', body: '<b>❯ cargo build</b>\n   Compiling tb-app v0.1.2\n    Finished dev in 4.1s\n<b>❯ git status</b>\nOn branch issues-15-17' },
+    2: { ico: '◔', title: 'cpu', sub: '8 cores · 23%', body: '▁▂▃▅▃▂▂▃▆▇▅▃▂▁▁▂▃▂\n<b>23%</b> user 15 · sys 8' },
+    3: { ico: '›_', title: 'claude', sub: '~/code/new-thing', body: '<b>Do you trust the files in this folder?</b>\n ❯ 1. Yes, proceed\n   2. No, exit' },
+    4: { ico: '⎇', title: 'git', sub: 'issues-15-17', body: '<b>M</b> crates/tb-app/src/terminal.rs\n<b>M</b> crates/tb-layout/src/lib.rs\n<b>?</b> demos/08-move-panes.html' },
+    5: { ico: '›_', title: 'zsh', sub: '~/logs', body: '<b>❯ tail -f app.log</b>\n12:01:03 INFO  ready\n12:01:09 WARN  slow request 812ms' },
+    6: { ico: '◷', title: 'clock', sub: 'Stockholm', body: '<b>22:41</b>\nTue 1 Dec' },
+    7: { ico: '›_', title: 'zsh', sub: '~', body: '<b>❯</b> ' },
+  };
+
+  // ------------------------------------------------------------- tree (mirrors tb-layout)
+  // Node: {leaf: id} | {dir: 'row'|'col', ch: [{n, s}]}, shares sum to 1.
+  const L = (id) => ({ leaf: id });
+  const S = (dir, ...pairs) => ({ dir, ch: pairs.map(([n, s]) => ({ n, s })) });
+  const initial = () => ({
+    tabs: [
+      { name: 'dev', root: S('row', [S('col', [L(1), .6], [L(5), .4]), .45], [S('col', [L(2), .3], [L(3), .4], [L(4), .3]), .55]), focus: 1 },
+      { name: 'misc', root: S('row', [L(7), .6], [L(6), .4]), focus: 7 },
+    ],
+    active: 0,
+  });
+  let st = initial();
+  let variant = 'a';
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const tab = () => st.tabs[st.active];
+
+  function leaves(n, out = []) { if (n.leaf) out.push(n.leaf); else n.ch.forEach((c) => leaves(c.n, out)); return out; }
+  // Path of {parent, index} pairs from the root to the leaf.
+  function pathTo(n, id, path = []) {
+    if (n.leaf) return n.leaf === id ? path : null;
+    for (let i = 0; i < n.ch.length; i++) {
+      const p = pathTo(n.ch[i].n, id, path.concat([{ node: n, i }]));
+      if (p) return p;
+    }
+    return null;
+  }
+  function normalize(n) {
+    if (n.leaf) return n;
+    n.ch.forEach((c) => (c.n = normalize(c.n)));
+    // merge children that split the same way
+    const out = [];
+    for (const c of n.ch) {
+      if (!c.n.leaf && c.n.dir === n.dir) c.n.ch.forEach((g) => out.push({ n: g.n, s: g.s * c.s }));
+      else out.push(c);
+    }
+    n.ch = out;
+    if (n.ch.length === 1) return n.ch[0].n;
+    const sum = n.ch.reduce((a, c) => a + c.s, 0);
+    n.ch.forEach((c) => (c.s /= sum));
+    return n;
+  }
+  function remove(root, id) {
+    const p = pathTo(root, id);
+    if (!p) return root; // not in this tree (moving into another tab)
+    if (p.length === 0) return null;
+    const { node, i } = p[p.length - 1];
+    const [gone] = node.ch.splice(i, 1);
+    const heir = node.ch[Math.max(0, i - 1)];
+    heir.s += gone.s;
+    return normalize(root);
+  }
+  // Replace the node at `p` (a path to a leaf, possibly shortened) with `make(old)`.
+  function replaceAt(root, path, make) {
+    if (path.length === 0) return make(root);
+    const { node, i } = path[path.length - 1];
+    node.ch[i].n = make(node.ch[i].n);
+    return root;
+  }
+  const dirOf = (side) => (side === 'left' || side === 'right' ? 'row' : 'col');
+  const before = (side) => side === 'left' || side === 'top';
+
+  // Apply a drop to a copy of the tree. drop: {kind, target, side, outer}
+  function applyDrop(root0, moved, drop) {
+    let root = clone(root0);
+    if (drop.kind === 'swap') {
+      (function walk(n) { if (n.leaf === moved) n.leaf = drop.target; else if (n.leaf === drop.target) n.leaf = moved; else if (!n.leaf) n.ch.forEach((c) => walk(c.n)); })(root);
+      return root;
+    }
+    root = remove(root, moved);
+    if (drop.kind === 'tabedge') {
+      const d = dirOf(drop.side), leaf = L(moved);
+      const pairs = before(drop.side) ? [[leaf, 1 / 3], [root, 2 / 3]] : [[root, 2 / 3], [leaf, 1 / 3]];
+      if (!root.leaf && root.dir === d) {
+        root.ch.forEach((c) => (c.s *= 2 / 3));
+        before(drop.side) ? root.ch.unshift({ n: leaf, s: 1 / 3 }) : root.ch.push({ n: leaf, s: 1 / 3 });
+        return root;
+      }
+      return normalize(S(d, ...pairs));
+    }
+    const d = dirOf(drop.side);
+    let path = pathTo(root, drop.target);
+    const parent = path.length ? path[path.length - 1] : null;
+    if (drop.outer && parent && parent.node.dir !== d) {
+      // Wave "out-of-line outer": next to the target's parent, one level up.
+      path = path.slice(0, -1);
+      const gp = path.length ? path[path.length - 1] : null;
+      if (gp && gp.node.dir === d) {
+        const share = gp.node.ch[gp.i].s / 2;
+        gp.node.ch[gp.i].s = share;
+        gp.node.ch.splice(gp.i + (before(drop.side) ? 0 : 1), 0, { n: L(moved), s: share });
+        return normalize(root);
+      }
+      return normalize(replaceAt(root, path, (old) => before(drop.side) ? S(d, [L(moved), .5], [old, .5]) : S(d, [old, .5], [L(moved), .5])));
+    }
+    if (parent && parent.node.dir === d) {
+      // inline: a sibling taking half of the target's share
+      const share = parent.node.ch[parent.i].s / 2;
+      parent.node.ch[parent.i].s = share;
+      parent.node.ch.splice(parent.i + (before(drop.side) ? 0 : 1), 0, { n: L(moved), s: share });
+      return normalize(root);
+    }
+    // segment the target
+    return normalize(replaceAt(root, path, (old) => before(drop.side) ? S(d, [L(moved), .5], [old, .5]) : S(d, [old, .5], [L(moved), .5])));
+  }
+
+  // ------------------------------------------------------------- layout
+  function place(n, r, out) {
+    if (n.leaf) { out[n.leaf] = r; return out; }
+    const horiz = n.dir === 'row';
+    const span = (horiz ? r.w : r.h) - GAP * (n.ch.length - 1);
+    let at = horiz ? r.x : r.y;
+    n.ch.forEach((c, k) => {
+      const size = k === n.ch.length - 1 ? (horiz ? r.x + r.w : r.y + r.h) - at : Math.round(span * c.s);
+      place(c.n, horiz ? { x: at, y: r.y, w: size, h: r.h } : { x: r.x, y: at, w: r.w, h: size }, out);
+      at += size + GAP;
+    });
+    return out;
+  }
+  const area = () => ({ x: 0, y: 0, w: stage.clientWidth, h: stage.clientHeight });
+
+  // ------------------------------------------------------------- render
+  const els = {};
+  function paneEl(id) {
+    if (els[id]) return els[id];
+    const i = INFO[id], el = document.createElement('div');
+    el.className = 'pane';
+    el.innerHTML = `<div class="phead"><span class="num"></span><span class="pico">${i.ico}</span><span class="ptitle">${i.title}</span><span class="psub">${i.sub}</span><span class="hbtns"><span>⤢</span><span>✕</span></span></div><div class="pbody">${i.body}</div>`;
+    el.querySelector('.phead').addEventListener('pointerdown', (e) => startDrag(e, id));
+    el.addEventListener('pointerdown', () => { tab().focus = id; render(); });
+    stage.appendChild(el);
+    return (els[id] = el);
+  }
+  function render() {
+    const t = tab(), rects = place(t.root, area(), {}), ids = leaves(t.root);
+    Object.keys(els).forEach((id) => { if (!rects[id]) els[id].style.display = 'none'; });
+    ids.forEach((id, k) => {
+      const el = paneEl(id), r = rects[id];
+      el.style.display = 'flex';
+      Object.assign(el.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+      el.querySelector('.num').textContent = k + 1;
+      el.classList.toggle('focus', t.focus === id);
+    });
+    $('tabs').innerHTML = st.tabs.map((x, k) => `<button class="tab${k === st.active ? ' on' : ''}" data-k="${k}">${k + 1} ${x.name} <span class="num">${leaves(x.root).length}</span></button>`).join('') + '<button class="tab" data-k="new">＋</button>';
+    $('tree').innerHTML = treeText(t.root, '');
+  }
+  function treeText(n, ind) {
+    if (n.leaf) return `${ind}<b>${n.leaf}</b> ${INFO[n.leaf].title}\n`;
+    return `${ind}${n.dir}\n` + n.ch.map((c) => treeText(c.n, ind + `  ${Math.round(c.s * 100)}% `.padEnd(7))).join('');
+  }
+  function log(s) { $('log').textContent = '→ ' + s; }
+
+  // ------------------------------------------------------------- hit-testing a drop
+  // Quadrants along the diagonals; a centre box of 40% swaps. B splits each side into an
+  // outer half (towards the edge) and an inner half.
+  function zoneAt(px, py, r) {
+    const u = (px - r.x) / r.w, v = (py - r.y) / r.h;
+    if (u > .3 && u < .7 && v > .3 && v < .7) return { kind: 'swap' };
+    const dl = u, dr = 1 - u, dt = v, db = 1 - v, m = Math.min(dl, dr, dt, db);
+    const side = m === dl ? 'left' : m === dr ? 'right' : m === dt ? 'top' : 'bottom';
+    return { kind: 'edge', side, outer: m < .15 };
+  }
+  function tabEdgeAt(px, py) {
+    const a = area();
+    if (px < EDGE) return 'left';
+    if (px > a.w - EDGE) return 'right';
+    if (py < EDGE) return 'top';
+    if (py > a.h - EDGE) return 'bottom';
+    return null;
+  }
+  function describe(drop, root) {
+    if (drop.kind === 'swap') return `swap with pane ${drop.target}`;
+    if (drop.kind === 'tabedge') return `along the tab's ${drop.side} edge`;
+    if (drop.kind === 'tab') return `move to tab "${st.tabs[drop.tab]?.name ?? 'new'}"`;
+    const p = pathTo(root, drop.target), parent = p.length ? p[p.length - 1].node : null;
+    const inline = parent && parent.dir === dirOf(drop.side);
+    if (variant === 'b' && drop.outer && !inline) return `${drop.side} of pane ${drop.target}'s group (one level up)`;
+    return `${drop.side} of pane ${drop.target}`;
+  }
+
+  // ------------------------------------------------------------- drag
+  let drag = null;
+  const edges = ['left', 'right', 'top', 'bottom'].map((side) => {
+    const el = document.createElement('div'); el.className = 'edge'; el.dataset.side = side; stage.appendChild(el); return el;
+  });
+  const zonesEl = document.createElement('div'); zonesEl.className = 'zones'; stage.appendChild(zonesEl);
+  stage.appendChild($('ph')); stage.appendChild($('ph2')); stage.appendChild($('label'));
+
+  function startDrag(e, id) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    tab().focus = id; render();
+    drag = { id, x0: e.clientX, y0: e.clientY, live: false, drop: null };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp, { once: true });
+  }
+  function layoutEdges(show) {
+    const a = area();
+    const rs = { left: [0, 0, EDGE - 4, a.h], right: [a.w - EDGE + 4, 0, EDGE - 4, a.h], top: [0, 0, a.w, EDGE - 4], bottom: [0, a.h - EDGE + 4, a.w, EDGE - 4] };
+    edges.forEach((el) => {
+      const [x, y, w, h] = rs[el.dataset.side];
+      Object.assign(el.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+      el.classList.toggle('show', show && variant === 'a');
+      el.classList.remove('hot');
+    });
+  }
+  function zonesSvg(r, z) {
+    // paths in a 100×100 box, stretched
+    const sw = 'M30 30 L70 30 L70 70 L30 70 Z';
+    const quads = variant === 'a'
+      ? { left: 'M0 0 L50 50 L0 100 Z', right: 'M100 0 L50 50 L100 100 Z', top: 'M0 0 L50 50 L100 0 Z', bottom: 'M0 100 L50 50 L100 100 Z' }
+      : {
+          'left-o': 'M0 0 L15 15 L15 85 L0 100 Z', 'left-i': 'M15 15 L50 50 L15 85 Z',
+          'right-o': 'M100 0 L85 15 L85 85 L100 100 Z', 'right-i': 'M85 15 L50 50 L85 85 Z',
+          'top-o': 'M0 0 L100 0 L85 15 L15 15 Z', 'top-i': 'M15 15 L85 15 L50 50 Z',
+          'bottom-o': 'M0 100 L100 100 L85 85 L15 85 Z', 'bottom-i': 'M15 85 L85 85 L50 50 Z',
+        };
+    const hotKey = z && z.kind === 'edge' ? (variant === 'a' ? z.side : `${z.side}-${z.outer ? 'o' : 'i'}`) : null;
+    zonesEl.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none">${Object.entries(quads).map(([k, d]) => `<path d="${d}" class="${k === hotKey ? 'hot' : ''}"/>`).join('')}<path class="swap${z && z.kind === 'swap' ? ' hot' : ''}" d="${sw}"/></svg>`;
+    Object.assign(zonesEl.style, { display: 'block', left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+  }
+  function onMove(e) {
+    if (!drag) return;
+    if (!drag.live) {
+      if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 5) return;
+      drag.live = true;
+      els[drag.id].classList.add('dragging');
+      $('ghost').textContent = `${INFO[drag.id].ico} ${INFO[drag.id].title}`;
+      $('ghost').style.display = 'block';
+      layoutEdges(true);
+    }
+    Object.assign($('ghost').style, { left: e.clientX + 'px', top: e.clientY + 'px' });
+    const sr = stage.getBoundingClientRect(), px = e.clientX - sr.left, py = e.clientY - sr.top;
+    const t = tab(), rects = place(t.root, area(), {});
+    let drop = null;
+    // over a tab in the tab bar?
+    const tabEl = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.tab[data-k]');
+    document.querySelectorAll('.tab[data-k]').forEach((b) => b.classList.remove('drop'));
+    if (tabEl && tabEl.dataset.k !== String(st.active)) {
+      tabEl.classList.add('drop');
+      drop = { kind: 'tab', tab: tabEl.dataset.k === 'new' ? 'new' : +tabEl.dataset.k };
+    }
+    const te = !drop && variant === 'a' && px >= 0 && py >= 0 && px <= sr.width && py <= sr.height ? tabEdgeAt(px, py) : null;
+    edges.forEach((el) => el.classList.toggle('hot', el.dataset.side === te));
+    if (te && leaves(t.root).length > 1) drop = { kind: 'tabedge', side: te };
+    let over = null;
+    if (!drop) over = leaves(t.root).find((id) => id !== drag.id && px >= rects[id].x && px <= rects[id].x + rects[id].w && py >= rects[id].y && py <= rects[id].y + rects[id].h);
+    if (over) {
+      const z = zoneAt(px, py, rects[over]);
+      if (variant === 'a') z.outer = false;
+      drop = { ...z, target: over };
+      zonesSvg(rects[over], z);
+    } else zonesEl.style.display = 'none';
+    drag.drop = drop;
+    showPlaceholder(drop, px, py);
+  }
+  function showPlaceholder(drop, px, py) {
+    const ph = $('ph'), ph2 = $('ph2'), label = $('label');
+    ph.style.display = ph2.style.display = label.style.display = 'none';
+    if (!drop) return;
+    label.textContent = describe(drop, tab().root);
+    label.style.display = 'block';
+    Object.assign(label.style, { left: px + 'px', top: py - 26 + 'px' });
+    if (drop.kind === 'tab') return;
+    const next = applyDrop(tab().root, drag.id, drop), r = place(next, area(), {})[drag.id];
+    ph.className = 'ph' + (drop.kind === 'swap' ? ' swap' : '');
+    Object.assign(ph.style, { display: 'block', left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    if (drop.kind === 'swap') {
+      const r2 = place(tab().root, area(), {})[drag.id];
+      Object.assign(ph2.style, { display: 'block', left: r2.x + 'px', top: r2.y + 'px', width: r2.w + 'px', height: r2.h + 'px' });
+    }
+  }
+  function endDrag() {
+    window.removeEventListener('pointermove', onMove);
+    if (drag && els[drag.id]) els[drag.id].classList.remove('dragging');
+    ['ph', 'ph2', 'label', 'ghost'].forEach((k) => ($(k).style.display = 'none'));
+    zonesEl.style.display = 'none';
+    layoutEdges(false);
+    document.querySelectorAll('.tab[data-k]').forEach((b) => b.classList.remove('drop'));
+    drag = null;
+  }
+  function onUp() {
+    const d = drag;
+    endDrag();
+    if (!d || !d.live || !d.drop) return;
+    const t = tab();
+    if (d.drop.kind === 'tab') {
+      if (leaves(t.root).length === 1) { log('the last pane of a tab moves with the tab (not in this demo)'); return; }
+      t.root = remove(clone(t.root), d.id);
+      t.focus = leaves(t.root)[0];
+      let k = d.drop.tab;
+      if (k === 'new') { st.tabs.push({ name: INFO[d.id].title, root: L(d.id), focus: d.id }); k = st.tabs.length - 1; }
+      else {
+        const dst = st.tabs[k], last = leaves(dst.root).pop();
+        dst.root = applyDrop(dst.root, d.id, { kind: 'edge', side: 'right', target: last });
+        dst.focus = d.id;
+      }
+      st.active = k;
+      log(`moved pane to tab ${k + 1}`);
+      render();
+      return;
+    }
+    log(describe(d.drop, t.root));
+    t.root = applyDrop(t.root, d.id, d.drop);
+    t.focus = d.id;
+    render();
+  }
+
+  // ------------------------------------------------------------- keys
+  function neighbour(from, dir) {
+    const rects = place(tab().root, area(), {}), a = rects[from];
+    let best = null, bestD = Infinity;
+    for (const id of leaves(tab().root)) {
+      if (id === from) continue;
+      const b = rects[id];
+      const ok = dir === 'left' ? b.x + b.w <= a.x : dir === 'right' ? b.x >= a.x + a.w : dir === 'up' ? b.y + b.h <= a.y : b.y >= a.y + a.h;
+      const overlap = dir === 'left' || dir === 'right' ? Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) : Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      if (!ok || overlap <= 0) continue;
+      const dist = dir === 'left' ? a.x - (b.x + b.w) : dir === 'right' ? b.x - (a.x + a.w) : dir === 'up' ? a.y - (b.y + b.h) : b.y - (a.y + a.h);
+      if (dist < bestD) { bestD = dist; best = id; }
+    }
+    return best;
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && drag) { endDrag(); log('cancelled'); return; }
+    const dir = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[e.key];
+    if (!dir || !e.shiftKey) return;
+    const t = tab(), other = neighbour(t.focus, dir);
+    if ((e.ctrlKey && e.metaKey) || e.altKey) {
+      e.preventDefault();
+      if (!other) return log(`nothing ${dir} of pane ${t.focus}`);
+      t.root = applyDrop(t.root, t.focus, { kind: 'swap', target: other });
+      log(`swap_pane_${dir}: ${t.focus} ⇄ ${other}`);
+      render();
+    } else if (e.ctrlKey) {
+      e.preventDefault();
+      if (other) { t.focus = other; render(); }
+    }
+  });
+
+  // ------------------------------------------------------------- chrome
+  $('tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.tab[data-k]');
+    if (!b || b.dataset.k === 'new') return;
+    st.active = +b.dataset.k; render();
+  });
+  $('variant').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    variant = b.dataset.v;
+    $('variant').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    log(variant === 'a' ? 'A: edges split the target, the centre swaps, strips along the tab edges' : "B: the outer half of a side goes one level up (Wave's out-of-line outer)");
+  });
+  $('reset').addEventListener('click', () => { st = initial(); render(); log('reset'); });
+  window.addEventListener('resize', render);
+  render();
+  log('drag a header onto another pane');
+})();
+</script>
+</body>
+</html>

@@ -166,6 +166,10 @@ impl App {
                 "magnify",
             ),
             self.item("tabs & panes", "Close pane", "close_pane"),
+            self.item("tabs & panes", "Swap pane left", "swap_pane_left"),
+            self.item("tabs & panes", "Swap pane right", "swap_pane_right"),
+            self.item("tabs & panes", "Swap pane up", "swap_pane_up"),
+            self.item("tabs & panes", "Swap pane down", "swap_pane_down"),
             self.next("Open widget…", StageKind::Widgets),
             self.item("tabs & panes", "Plugin manager", "plugin_manager"),
             self.item("blocks & search", "Search this pane", "search"),
@@ -176,6 +180,7 @@ impl App {
             v.push(self.item("blocks & search", "Fold / unfold current block", "fold_block"));
             v.push(self.item("blocks & search", "Auto-fold: toggle", "auto_fold"));
             v.push(self.item("blocks & search", "Clear blocks", "clear_blocks"));
+            v.push(self.item("blocks & search", "Keys: running program ⇄ next command", "toggle_input"));
             for (i, pl) in self.block_plugins.iter().enumerate() {
                 if let Some(b) = &pl.manifest.block_action {
                     v.push(Item {

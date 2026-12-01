@@ -20,6 +20,10 @@ const ROWS: &[(Src, &str)] = &[
     (Src::Actions(&["tab_1"]), "Tab 1 … 9 (⌘1 … ⌘9)"),
     (Src::Actions(&["split_right", "split_down"]), "Split right / down"),
     (Src::Actions(&["focus_left", "focus_right", "focus_up", "focus_down"]), "Focus the pane in that direction"),
+    (
+        Src::Actions(&["swap_pane_left", "swap_pane_right", "swap_pane_up", "swap_pane_down"]),
+        "Swap the pane with its neighbour in that direction",
+    ),
     (Src::Actions(&["focus_pane_1"]), "Focus pane 1 … 9 (⌃⇧1 … ⌃⇧9)"),
     (Src::Actions(&["magnify"]), "Magnify / restore the pane"),
     (Src::Actions(&["theme_drawer", "keys"]), "Theme drawer · this list"),
@@ -35,6 +39,7 @@ const ROWS: &[(Src, &str)] = &[
         Src::Actions(&["select_prev_block", "select_next_block", "clear_blocks"]),
         "Select previous / next block · clear blocks",
     ),
+    (Src::Actions(&["toggle_input"]), "While a command runs: keys to it ⇄ type the next command"),
     (Src::Fixed("Esc"), "Close the topmost layer; goes to the program while one runs"),
     (Src::Fixed("⌥⌫  ⌘⌫  ⌥←→  ⌘←→  ⇧↩"), "Editor: word / line delete and motion · newline"),
     (Src::Fixed("→  Tab  ↑↓  ⌃C"), "Accept ghost text · history · clear or interrupt"),

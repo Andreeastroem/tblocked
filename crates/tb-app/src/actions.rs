@@ -47,6 +47,8 @@ pub enum Action {
     /// An installed widget plugin in a new pane: index into `App::plugin_widgets`.
     PluginWidget(u16),
     Focus(Direction),
+    /// Swap the focused pane with its neighbour in that direction (issue #17).
+    SwapPane(Direction),
     /// 1-based pane number in the active tab.
     FocusPane(u8),
     Magnify,
@@ -61,6 +63,8 @@ pub enum Action {
     FilterLines,
     SelectPrevBlock,
     SelectNextBlock,
+    /// While a command runs: keys to the program, or to the next command (issue #15).
+    ToggleInput,
     Quit,
 }
 
@@ -94,6 +98,10 @@ impl Action {
             Action::Focus(Direction::Right) => "focus_right".into(),
             Action::Focus(Direction::Up) => "focus_up".into(),
             Action::Focus(Direction::Down) => "focus_down".into(),
+            Action::SwapPane(Direction::Left) => "swap_pane_left".into(),
+            Action::SwapPane(Direction::Right) => "swap_pane_right".into(),
+            Action::SwapPane(Direction::Up) => "swap_pane_up".into(),
+            Action::SwapPane(Direction::Down) => "swap_pane_down".into(),
             Action::FocusPane(n) => format!("focus_pane_{n}"),
             Action::Magnify => "magnify".into(),
             Action::ThemeDrawer => "theme_drawer".into(),
@@ -107,6 +115,7 @@ impl Action {
             Action::FilterLines => "filter_lines".into(),
             Action::SelectPrevBlock => "select_prev_block".into(),
             Action::SelectNextBlock => "select_next_block".into(),
+            Action::ToggleInput => "toggle_input".into(),
             Action::Quit => "quit".into(),
         }
     }
@@ -155,6 +164,10 @@ impl Action {
             "focus_right" => Action::Focus(Direction::Right),
             "focus_up" => Action::Focus(Direction::Up),
             "focus_down" => Action::Focus(Direction::Down),
+            "swap_pane_left" => Action::SwapPane(Direction::Left),
+            "swap_pane_right" => Action::SwapPane(Direction::Right),
+            "swap_pane_up" => Action::SwapPane(Direction::Up),
+            "swap_pane_down" => Action::SwapPane(Direction::Down),
             "magnify" => Action::Magnify,
             "theme_drawer" => Action::ThemeDrawer,
             "clear_blocks" => Action::ClearBlocks,
@@ -167,6 +180,7 @@ impl Action {
             "filter_lines" => Action::FilterLines,
             "select_prev_block" => Action::SelectPrevBlock,
             "select_next_block" => Action::SelectNextBlock,
+            "toggle_input" => Action::ToggleInput,
             "quit" => Action::Quit,
             _ => return None,
         })
@@ -276,6 +290,10 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+shift+right", "focus_right"),
     ("ctrl+shift+up", "focus_up"),
     ("ctrl+shift+down", "focus_down"),
+    ("ctrl+shift+cmd+left", "swap_pane_left"),
+    ("ctrl+shift+cmd+right", "swap_pane_right"),
+    ("ctrl+shift+cmd+up", "swap_pane_up"),
+    ("ctrl+shift+cmd+down", "swap_pane_down"),
     ("cmd+shift+enter", "magnify"),
     ("cmd+m", "magnify"),
     ("cmd+,", "theme_drawer"),
@@ -289,6 +307,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("cmd+alt+f", "filter_lines"),
     ("cmd+up", "select_prev_block"),
     ("cmd+down", "select_next_block"),
+    ("cmd+j", "toggle_input"),
     ("cmd+=", "font_bigger"),
     ("cmd+shift+=", "font_bigger"),
     ("cmd+-", "font_smaller"),

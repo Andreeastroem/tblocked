@@ -115,7 +115,7 @@ fn arrange(pane: &TerminalPane, s: &Session, a: &PaneArea, c: &PaneCtx) -> Arran
     }
 
     let cols = a.grid.cols;
-    let editing = pane.mode == InputMode::Editing || pane.typing_ahead();
+    let editing = shows_input(pane);
     let (edit_rows, caret) = pane.editor.layout(cols as usize - 2);
     let input_h = if editing { (1 + edit_rows.len()) as f32 * ch + (6.0 * sc).round() } else { 0.0 };
     let top = match &bar {
@@ -169,18 +169,26 @@ pub(crate) fn draw_pane(pane: &TerminalPane, a: &PaneArea, c: &PaneCtx, t: &Tone
         out.max_scroll = plan.geom.map_or(0.0, |g| g.max_scroll);
         out.screen_origin = plan.screen_origin;
         out.layers.extend(crate::list::draw(plan, pane, s, ar.list, a.clip, a.cell, &ar.list_ctx, c.pointer, t));
-        if pane.mode == InputMode::Editing || pane.typing_ahead() {
-            // The editor has the keys only when no search field or block selection does.
-            let editor_focus =
-                Focus { pane: focus.pane && ui.focus == UiFocus::Editor && ui.selected.is_none(), ..focus };
+        if shows_input(pane) {
+            // The editor has the keys only when no search field or block selection does,
+            // and not while the running program has them.
+            let editor_focus = Focus {
+                pane: focus.pane
+                    && ui.focus == UiFocus::Editor
+                    && ui.selected.is_none()
+                    && !(pane.mode == InputMode::Running && pane.program_has_keys()),
+                ..focus
+            };
             crate::input::draw_input(pane, a, editor_focus, t, ar.list, &ar.edit_rows, ar.caret, &mut out);
-            if pane.typing_ahead() {
+            if pane.mode == InputMode::Running {
                 // Say where the keys are going (they used to vanish into the running command).
                 let n = pane.queued_len();
-                let hint = if n > 0 {
-                    format!("{n} queued · runs after this command · click the output to type into it")
+                let hint = if pane.program_has_keys() {
+                    "keys go to the program · ⌘J types the next command".to_string()
+                } else if n > 0 {
+                    format!("{n} queued · runs after this command · ⌘J or click the output to type into it")
                 } else {
-                    "typing ahead: ↩ queues it · click the output to type into the program".to_string()
+                    "typing ahead: ↩ queues it · ⌘J or click the output to type into the program".to_string()
                 };
                 let mut l = Layer { clip: Some(a.clip), ..Default::default() };
                 let w = tb_scene_width(&hint) as f32 * a.small.width;
@@ -202,4 +210,12 @@ pub(crate) fn draw_pane(pane: &TerminalPane, a: &PaneArea, c: &PaneCtx, t: &Tone
         out.layers.push(draw_bar(bar, pane, focus.typing(), c.pointer, a.small, sc, t));
     }
     out
+}
+
+/// The input line is drawn at a prompt, while typing ahead, and while the program has the
+/// keys but text typed ahead is waiting (so it doesn't vanish).
+fn shows_input(pane: &TerminalPane) -> bool {
+    pane.mode == InputMode::Editing
+        || pane.typing_ahead()
+        || (pane.mode == InputMode::Running && (!pane.editor.is_empty() || pane.queued_len() > 0))
 }
