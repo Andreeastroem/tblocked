@@ -35,7 +35,10 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
+          # Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when completion
+          # directories are group/world-writable, as some are on the runner image.
           sudo apt-get install -y --no-install-recommends zsh xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 fontconfig fonts-dejavu-core fonts-wqy-microhei
+          zsh -fc 'autoload -U compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod g-w,o-w
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
