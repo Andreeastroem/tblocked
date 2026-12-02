@@ -1,0 +1,28 @@
+name: pr-title
+# PRs are squash-merged, so the PR title becomes the commit on main and, through git-cliff
+# (cliff.toml), a line in the release notes. It must be a conventional commit:
+#   type(scope)?!?: summary
+#   types: feat fix perf refactor docs revert (shown in the notes)
+#          build ci chore test style          (left out of the notes)
+#   e.g.  feat(blocks): fold all blocks with ⌘⇧[      fix!: drop the old config key
+# Make the `pr-title` check required on main (branch protection) so a bad title can't merge.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conventional commit title
+        env: { TITLE: "${{ github.event.pull_request.title }}" }
+        run: |
+          re='^(feat|fix|perf|refactor|docs|revert|build|ci|chore|test|style)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+          if [[ "$TITLE" =~ $re ]]; then
+            echo "ok: $TITLE"
+          else
+            echo "::error title=PR title is not a conventional commit::\"$TITLE\" should look like 'feat(blocks): fold all blocks' or 'fix: crash on resize'. Types: feat fix perf refactor docs revert build ci chore test style; optional (scope) in lowercase; '!' before ':' marks a breaking change. See cliff.toml."
+            exit 1
+          fi
