@@ -66,7 +66,8 @@ The questions to answer are collected in §17.
 tblocked/
   crates/
     tb-platform/  macOS seam: PTY open/spawn (rustix), vibrancy (objc2-app-kit), open URL,
-                  process info (libproc), key-name mapping. Linux impl later.
+                  process info (libproc), key-name mapping. Linux port in progress (branch
+                  `linux`): file watching has a kqueue and an inotify backend (`watch/`).
     tb-io/        the IO thread: one kqueue loop (polling) for PTYs and plugin pipes,
                   queued writes. Sources are trait objects owned by their crates.
     tb-term/      OSC splitter, Term wrapper, block model, BlockStore (frozen lines),

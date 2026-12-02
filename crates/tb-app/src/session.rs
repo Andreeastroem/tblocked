@@ -27,10 +27,9 @@ pub struct SessionTab {
     pub root: Spec,
 }
 
-/// `~/Library/Application Support/tblocked/session.toml`.
+/// `session.toml` in tblocked's data directory ([`tb_platform::data_dir`]).
 pub fn default_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join("Library/Application Support/tblocked/session.toml"))
+    Some(tb_platform::data_dir()?.join("session.toml"))
 }
 
 pub fn load(path: &Path) -> Option<SessionFile> {

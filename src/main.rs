@@ -37,6 +37,7 @@ use winit::event::MouseButton as WButton;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, ModifiersKeyState, ModifiersState, NamedKey};
+#[cfg(target_os = "macos")]
 use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS, WindowExtMacOS};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
@@ -156,6 +157,7 @@ impl Running {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn option_as_alt(s: &str) -> OptionAsAlt {
     match s {
         "right" => OptionAsAlt::OnlyRight,
@@ -302,6 +304,7 @@ impl Main {
         }
         if std::mem::take(&mut r.app.config_changed) {
             let g = r.app.config.general.clone();
+            #[cfg(target_os = "macos")]
             r.window.set_option_as_alt(option_as_alt(&g.option_as_meta));
             self.frame_min = Duration::from_secs_f64(1.0 / g.max_fps as f64);
             let scale = r.window.scale_factor() as f32;
@@ -395,7 +398,11 @@ impl ApplicationHandler<Wake> for Main {
         let attrs = Window::default_attributes()
             .with_title("tblocked")
             .with_inner_size(LogicalSize::new(980.0, 620.0))
-            .with_min_inner_size(LogicalSize::new(420.0, 260.0))
+            .with_min_inner_size(LogicalSize::new(420.0, 260.0));
+        // macOS: content under a transparent title bar; ⌥ as Meta per config. (Linux keeps
+        // the desktop's decorations; Alt is always Meta there.)
+        #[cfg(target_os = "macos")]
+        let attrs = attrs
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_title_hidden(true)

@@ -198,8 +198,13 @@ impl Renderer {
         scale: f32,
         font_pt: f32,
     ) -> Result<Renderer, RenderError> {
+        // Linux: Vulkan first, GL as a fallback; `WGPU_BACKEND=gl|vulkan` overrides.
+        #[cfg(target_os = "macos")]
+        let backends = wgpu::Backends::METAL;
+        #[cfg(not(target_os = "macos"))]
+        let backends = (wgpu::Backends::VULKAN | wgpu::Backends::GL).with_env();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
+            backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = instance.create_surface(window).map_err(err)?;

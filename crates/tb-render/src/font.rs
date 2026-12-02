@@ -1,12 +1,16 @@
 //! Monospace glyphs for the cell grid (ARCHITECTURE §9.5): system font files are
 //! memory-mapped (only touched pages count toward RSS), rasterized with swash, and packed
-//! into one R8 atlas. Fixed chain: SF Mono, then Menlo; then, opened only the first time
-//! a character is missing from those, Apple Symbols, Hiragino Sans GB (CJK) and Arial
-//! Unicode. Shaping (ligatures, complex scripts) is not done yet; colour emoji need the
+//! into one R8 atlas. macOS: fixed chain SF Mono, then Menlo; then, opened only the first
+//! time a character is missing from those, Apple Symbols, Hiragino Sans GB (CJK) and Arial
+//! Unicode. Linux: fontconfig's `monospace` in four styles (4 `fc-match` runs at startup);
+//! a missing character asks `fc-match` for a font that has it, at most
+//! [`FALLBACK_LOOKUPS`] times per run, after checking the fallback faces already open.
+//! Shaping (ligatures, complex scripts) is not done yet; colour emoji need the
 //! RGBA atlas (ARCHITECTURE §9.5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
 use swash::scale::{Render, ScaleContext, Source, image::Content};
@@ -77,20 +81,13 @@ pub struct Fonts {
     pub small_baseline: f32,
     cache: HashMap<(char, FontStyle), Option<GlyphEntry>>,
     pub atlas: Atlas,
-    /// Fallback faces, opened on first miss (`None` = not tried yet).
-    fallback: Vec<Option<Option<FaceFile>>>,
+    fallback: Fallback,
 }
 
 /// Chrome text relative to the terminal font (the demo: 12px UI text next to 13px mono).
 const SMALL_RATIO: f32 = 0.85;
 
-const FALLBACK: &[(&str, usize)] = &[
-    ("/System/Library/Fonts/Apple Symbols.ttf", 0),
-    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
-    ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
-];
-
-fn open_face(path: &str, index: usize, style: FaceStyle, variable_weight: bool) -> Option<FaceFile> {
+fn open_face(path: &Path, index: usize, style: FaceStyle, variable_weight: bool) -> Option<FaceFile> {
     let file = File::open(path).ok()?;
     // SAFETY: system font files are not modified while we run.
     let data = unsafe { Mmap::map(&file) }.ok()?;
@@ -98,23 +95,144 @@ fn open_face(path: &str, index: usize, style: FaceStyle, variable_weight: bool) 
     face.font().is_some().then_some(face)
 }
 
-const CANDIDATES: &[(&str, usize, FaceStyle, bool)] = &[
-    ("/System/Library/Fonts/SFNSMono.ttf", 0, FaceStyle::VarUpright, true),
-    ("/System/Library/Fonts/SFNSMonoItalic.ttf", 0, FaceStyle::VarItalic, true),
-    ("/System/Library/Fonts/Menlo.ttc", 0, FaceStyle::Regular, false),
-    ("/System/Library/Fonts/Menlo.ttc", 1, FaceStyle::Bold, false),
-    ("/System/Library/Fonts/Menlo.ttc", 2, FaceStyle::Italic, false),
-    ("/System/Library/Fonts/Menlo.ttc", 3, FaceStyle::BoldItalic, false),
+fn covers(face: &FaceFile, ch: char) -> bool {
+    face.font().is_some_and(|f| f.charmap().map(ch) != 0)
+}
+
+#[cfg(target_os = "macos")]
+const FALLBACK: &[(&str, usize)] = &[
+    ("/System/Library/Fonts/Apple Symbols.ttf", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
 ];
+
+#[cfg(target_os = "macos")]
+const NO_FONT: &str = "no usable monospace font found (SF Mono or Menlo)";
+
+#[cfg(target_os = "macos")]
+fn primary_faces() -> Vec<FaceFile> {
+    const CANDIDATES: &[(&str, usize, FaceStyle, bool)] = &[
+        ("/System/Library/Fonts/SFNSMono.ttf", 0, FaceStyle::VarUpright, true),
+        ("/System/Library/Fonts/SFNSMonoItalic.ttf", 0, FaceStyle::VarItalic, true),
+        ("/System/Library/Fonts/Menlo.ttc", 0, FaceStyle::Regular, false),
+        ("/System/Library/Fonts/Menlo.ttc", 1, FaceStyle::Bold, false),
+        ("/System/Library/Fonts/Menlo.ttc", 2, FaceStyle::Italic, false),
+        ("/System/Library/Fonts/Menlo.ttc", 3, FaceStyle::BoldItalic, false),
+    ];
+    let open =
+        |&(path, index, style, var): &(&str, usize, FaceStyle, bool)| open_face(Path::new(path), index, style, var);
+    CANDIDATES.iter().filter_map(open).collect()
+}
+
+/// Linux: lookups of fonts for missing characters per run. Each is one `fc-match` process
+/// (a few ms), so a stream of unusual characters cannot stall rendering for long.
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_LOOKUPS: usize = 64;
+
+#[cfg(not(target_os = "macos"))]
+const NO_FONT: &str = "no usable monospace font found (fontconfig: `fc-match monospace`; is fontconfig installed?)";
+
+/// `fc-match <pattern>` → the best font file and its index in a collection.
+#[cfg(not(target_os = "macos"))]
+fn fc_match(pattern: &str) -> Option<(PathBuf, usize)> {
+    let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", pattern]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8(out.stdout).ok()?;
+    let (file, index) = s.split_once('\n')?;
+    (!file.is_empty()).then(|| (PathBuf::from(file), index.trim().parse().unwrap_or(0)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn primary_faces() -> Vec<FaceFile> {
+    let styles = [
+        ("monospace", FaceStyle::Regular),
+        ("monospace:bold", FaceStyle::Bold),
+        ("monospace:italic", FaceStyle::Italic),
+        ("monospace:bold:italic", FaceStyle::BoldItalic),
+    ];
+    let mut seen = HashSet::new();
+    let mut faces = Vec::new();
+    for (pattern, style) in styles {
+        // Fontconfig returns the nearest font even without a real bold or italic: skip a
+        // file already used for another style (that style then falls back to it anyway).
+        let Some((path, index)) = fc_match(pattern) else { continue };
+        if !seen.insert((path.clone(), index)) {
+            continue;
+        }
+        let Some(mut face) = open_face(&path, index, style, false) else { continue };
+        // A variable font serves bold through its weight axis.
+        face.variable_weight =
+            face.font().is_some_and(|f| f.variations().any(|v| v.tag() == swash::tag_from_bytes(b"wght")));
+        if face.variable_weight {
+            face.style = match style {
+                FaceStyle::Regular => FaceStyle::VarUpright,
+                FaceStyle::Italic => FaceStyle::VarItalic,
+                s => s,
+            };
+        }
+        faces.push(face);
+    }
+    faces
+}
+
+/// Faces for characters the primary faces lack, opened on first need.
+#[derive(Default)]
+struct Fallback {
+    faces: Vec<FaceFile>,
+    /// Files already opened or found unusable.
+    tried: HashSet<(PathBuf, usize)>,
+    /// macOS: the next entry of [`FALLBACK`] to open. Linux: `fc-match` lookups made.
+    next: usize,
+}
+
+impl Fallback {
+    /// The index in `faces` of a face that has `ch`, opening more faces if needed.
+    fn find(&mut self, ch: char) -> Option<usize> {
+        if let Some(i) = self.faces.iter().position(|f| covers(f, ch)) {
+            return Some(i);
+        }
+        let mut asked = false;
+        while let Some((path, index)) = self.next_candidate(ch, &mut asked) {
+            if !self.tried.insert((path.clone(), index)) {
+                continue;
+            }
+            let Some(face) = open_face(&path, index, FaceStyle::Regular, false) else { continue };
+            let hit = covers(&face, ch);
+            self.faces.push(face);
+            if hit {
+                return Some(self.faces.len() - 1);
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn next_candidate(&mut self, _ch: char, _asked: &mut bool) -> Option<(PathBuf, usize)> {
+        let &(path, index) = FALLBACK.get(self.next)?;
+        self.next += 1;
+        Some((PathBuf::from(path), index))
+    }
+
+    /// One lookup per miss; the cell grid prefers monospace, and colour (bitmap) fonts are
+    /// skipped since the atlas is single-channel.
+    #[cfg(not(target_os = "macos"))]
+    fn next_candidate(&mut self, ch: char, asked: &mut bool) -> Option<(PathBuf, usize)> {
+        if *asked || self.next >= FALLBACK_LOOKUPS {
+            return None;
+        }
+        *asked = true;
+        self.next += 1;
+        fc_match(&format!("monospace:color=false:charset={:x}", ch as u32))
+    }
+}
 
 impl Fonts {
     pub fn new(size_pt: f32, scale: f32) -> Result<Fonts, String> {
-        let mut faces = Vec::new();
-        for &(path, index, style, variable_weight) in CANDIDATES {
-            faces.extend(open_face(path, index, style, variable_weight));
-        }
+        let faces = primary_faces();
         if faces.is_empty() {
-            return Err("no usable monospace font found (SF Mono or Menlo)".into());
+            return Err(NO_FONT.into());
         }
         let px = size_pt * scale;
         let px_small = (size_pt * SMALL_RATIO * scale).round();
@@ -140,7 +258,7 @@ impl Fonts {
             small_baseline,
             cache: HashMap::new(),
             atlas: Atlas::new(1024),
-            fallback: FALLBACK.iter().map(|_| None).collect(),
+            fallback: Fallback::default(),
         })
     }
 
@@ -173,19 +291,8 @@ impl Fonts {
                 return self.rasterize_with(i, None, ch, style);
             }
         }
-        for k in 0..FALLBACK.len() {
-            let slot = &mut self.fallback[k];
-            if slot.is_none() {
-                let (path, index) = FALLBACK[k];
-                *slot = Some(open_face(path, index, FaceStyle::Regular, false));
-            }
-            if let Some(Some(face)) = &self.fallback[k]
-                && face.font()?.charmap().map(ch) != 0
-            {
-                return self.rasterize_with(usize::MAX, Some(k), ch, style);
-            }
-        }
-        None
+        let k = self.fallback.find(ch)?;
+        self.rasterize_with(usize::MAX, Some(k), ch, style)
     }
 
     fn rasterize_with(
@@ -197,7 +304,7 @@ impl Fonts {
     ) -> Option<GlyphEntry> {
         {
             let face = match fallback {
-                Some(k) => self.fallback[k].as_ref()?.as_ref()?,
+                Some(k) => &self.fallback.faces[k],
                 None => &self.faces[primary],
             };
             let font = face.font()?;
@@ -287,7 +394,7 @@ mod tests {
 
     #[test]
     fn loads_system_mono_font_and_rasterizes() {
-        let mut f = Fonts::new(13.0, 2.0).expect("SF Mono or Menlo present on macOS");
+        let mut f = Fonts::new(13.0, 2.0).expect("a monospace font (SF Mono or Menlo on macOS, fontconfig's on Linux)");
         assert!(f.metrics.width >= 10.0 && f.metrics.height >= 20.0, "{:?}", f.metrics);
         assert!(f.glyph('A', FontStyle::default()).is_some());
         assert!(f.glyph(' ', FontStyle::default()).is_none());

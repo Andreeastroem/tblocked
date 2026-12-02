@@ -960,7 +960,7 @@ impl Drop for TerminalPane {
 /// files can't be written: the pane then runs as a plain terminal.
 fn integration(env: &mut Vec<(String, String)>, pane: u64) -> Option<Runtime> {
     let result = (|| -> io::Result<Runtime> {
-        let base = tb_shell::support_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
+        let base = tb_platform::data_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
         let dir = tb_shell::install(&base)?;
         let rt = Runtime::create(pane)?;
         let user_zdotdir = std::env::var("ZDOTDIR").ok().filter(|z| !z.is_empty());

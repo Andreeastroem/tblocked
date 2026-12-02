@@ -33,8 +33,12 @@ pub use pane::{Clock, set_clock, short_path};
 
 /// Logical-pixel constants (scaled by the display's scale factor), after the demo.
 const TITLEBAR: f32 = 36.0;
-/// Room for the window's traffic lights.
+/// Room for the window's traffic lights (macOS draws them over our title bar). Linux
+/// windows keep the desktop's own title bar, so the tabs start at the edge.
+#[cfg(target_os = "macos")]
 const LIGHTS: f32 = 78.0;
+#[cfg(not(target_os = "macos"))]
+const LIGHTS: f32 = 8.0;
 const TAB_PAD: f32 = 14.0;
 const TAB_MAX: f32 = 200.0;
 const RAIL: f32 = 52.0;

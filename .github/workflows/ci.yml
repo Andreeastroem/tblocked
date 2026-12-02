@@ -24,3 +24,37 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Serial: the tb-ui app tests time out (15 s) when run in parallel on loaded machines.
       - run: cargo test --workspace --locked -- --test-threads=1
+
+  # Linux port (FEATURES §13.1): x86_64, no Linux hardware, so everything runs headless.
+  # xvfb gives an X11 display; Mesa's lavapipe is a software Vulkan GPU. The snapshot is
+  # uploaded so the rendering can be looked at from macOS.
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          # Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when completion
+          # directories are group/world-writable, as some are on the runner image.
+          sudo apt-get install -y --no-install-recommends zsh xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 fontconfig fonts-dejavu-core fonts-wqy-microhei
+          zsh -fc 'autoload -U compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod g-w,o-w
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: xvfb-run -a cargo test --workspace --locked -- --test-threads=1
+      # On failure, rerun the real-zsh tests with the shell's raw output in the log.
+      - name: zsh tests, verbose
+        if: failure()
+        run: TB_DEBUG=1 cargo test -p tb-shell --test zsh --locked -- --test-threads=1 --nocapture 2>&1 | tail -150
+      - name: Snapshot
+        if: always()
+        run: |
+          cargo build --locked
+          touch "$RUNNER_TEMP/empty.toml"
+          xvfb-run -a target/debug/tb --config "$RUNNER_TEMP/empty.toml" \
+            --run 'echo hello from linux' --run 'ls -la' --exit-after 8 --snapshot linux.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-snapshot, path: linux.png, if-no-files-found: warn }
