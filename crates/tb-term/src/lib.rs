@@ -364,6 +364,18 @@ impl Emulator {
         s
     }
 
+    /// The text left of the cursor on its row, when the cursor sits after text on the live
+    /// screen (an unfinished line such as `continue? [y/N] `). `None` at column 0.
+    pub fn text_before_cursor(&self) -> Option<String> {
+        let grid = self.term.grid();
+        let p = grid.cursor.point;
+        if p.column.0 == 0 || p.line.0 < 0 {
+            return None;
+        }
+        let s: String = (0..p.column.0.min(grid.columns())).map(|c| grid[p.line][Column(c)].c).collect();
+        Some(s)
+    }
+
     /// The text of one visible row (for tests and debugging).
     pub fn row_text(&self, row: usize) -> String {
         let grid = self.term.grid();

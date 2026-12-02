@@ -16,6 +16,7 @@ pub mod keys;
 pub mod layouts;
 pub mod manager;
 pub mod palette;
+pub mod panedrag;
 pub mod session;
 pub mod tablesort;
 pub mod terminal;
@@ -46,6 +47,7 @@ pub use geom::{
     AllPart, BlockAction, BlockPart, Geometry, Hit, LinePart, ListGeom, MagnifyGeom, PaneButton, PaneGeom, SearchPart,
 };
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
+pub use panedrag::{DragView, PaneDrop};
 pub use terminal::{Counters, InputMode, TerminalPane};
 pub use theme_edit::{ColorField, SliderField, ThemeEditor, ThemeHit};
 pub use widgets::{Source, Status as WidgetStatus, WidgetPane};
@@ -217,6 +219,8 @@ pub struct App {
     pub geometry: Geometry,
     grid: GridSize,
     drag: Option<Drag>,
+    /// A pane header is held (and maybe dragged).
+    pane_drag: Option<panedrag::PaneDrag>,
     last_click: Option<(Instant, Hit)>,
     renaming: Option<(usize, Field)>,
     pub pointer: (f32, f32),
@@ -374,6 +378,7 @@ impl App {
             geometry: Geometry::default(),
             grid: opts.grid,
             drag: None,
+            pane_drag: None,
             last_click: None,
             renaming: None,
             pointer: (0.0, 0.0),
@@ -663,6 +668,7 @@ impl App {
                 | Action::FilterLines
                 | Action::SelectPrevBlock
                 | Action::SelectNextBlock
+                | Action::ToggleInput
                 | Action::BlockPlugin(_)
         );
         // ⌘F, ⌘G and ⇧⌘G also work in widget, plugin and manager panes (§14.3).
@@ -762,6 +768,16 @@ impl App {
                     None => return false,
                 }
             }
+            Action::SwapPane(d) => {
+                if self.magnified().is_some() {
+                    return false;
+                }
+                let me = self.focused_id();
+                let Some(other) = tb_layout::neighbor(&self.geometry.placed(), me, d) else { return false };
+                // The focused pane moves; focus goes with it.
+                self.tabs[self.active].tree.swap(me, other);
+                self.layout_changed();
+            }
             Action::FocusPane(n) => {
                 if self.magnified().is_some() {
                     return false;
@@ -817,6 +833,7 @@ impl App {
             Action::ClearBlocks => {
                 self.focused_pane_mut().clear_blocks();
             }
+            Action::ToggleInput => return self.focused_pane_mut().toggle_input(),
             Action::Search => {
                 let id = self.focused_id();
                 self.overlay = None;
@@ -1194,6 +1211,9 @@ impl App {
 
     /// The routing algorithm of ARCHITECTURE §7.3.
     fn key(&mut self, key: Key, text: Option<String>, mods: Mods) -> bool {
+        if key == Key::Escape && self.pane_drag_live() {
+            return self.cancel_pane_drag();
+        }
         // 0. Renaming a tab takes every key.
         if let Some((_, f)) = &mut self.renaming {
             match key {
@@ -1285,6 +1305,9 @@ impl App {
 
     pub fn pointer_moved(&mut self, pos: (f32, f32), mods: Mods) -> bool {
         self.pointer = pos;
+        if let Some(r) = self.pane_drag_moved(pos) {
+            return r;
+        }
         match &mut self.drag {
             Some(Drag::Gap { index, last }) => {
                 let index = *index;
@@ -1391,6 +1414,8 @@ impl App {
                 }
                 if double {
                     self.toggle_magnify(p);
+                } else {
+                    self.arm_pane_drag(p);
                 }
                 true
             }
@@ -1460,6 +1485,9 @@ impl App {
 
     pub fn pointer_up(&mut self, button: MouseButton, mods: Mods) -> bool {
         self.held = None;
+        if let Some(r) = self.pane_drag_released() {
+            return r;
+        }
         match self.drag.take() {
             Some(Drag::Gap { .. }) => {
                 self.layout_changed();

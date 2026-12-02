@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tb_app::{Action, App, AppOptions, Hit, InputEvent, Key, Mods, MouseButton, ThemeHit};
+use tb_app::{Action, App, AppOptions, Hit, InputEvent, InputMode, Key, Mods, MouseButton, ThemeHit};
 use tb_layout::Node;
 use tb_scene::CellMetrics;
 use tb_term::GridSize;
@@ -940,4 +940,141 @@ for l in sys.stdin: pass
     relayout(&mut a);
     assert!(a.widgets[&id].find.is_none());
     assert!(a.geometry.pane(id).unwrap().finds.is_empty());
+}
+
+#[test]
+fn a_command_asking_a_question_gets_the_keys() {
+    // Issue #15: `docker system prune` style `[y/N]` prompts read in canonical mode.
+    let mut a = app(None, None);
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    typ(&mut a, "printf 'continue? [y/N] '; read ans; echo got-$ans");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "the program has the keys", |a| {
+        a.terminal_pane().is_some_and(|p| p.mode == InputMode::Running && p.program_has_keys())
+    });
+    typ(&mut a, "y");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "the answer arrived", |a| {
+        a.terminal_pane()
+            .is_some_and(|p| p.term().session.blocks.iter().any(|b| !b.live && b.out.plain_text().contains("got-y")))
+    });
+}
+
+#[test]
+fn a_program_in_raw_mode_gets_the_keys_and_cmd_j_takes_them_back() {
+    // Issue #15: claude, fzf and REPLs switch the tty to raw mode, often silently.
+    let mut a = app(None, None);
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    typ(&mut a, "read -k 1 c; echo got-$c");
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "the program has the keys", |a| {
+        a.terminal_pane().is_some_and(|p| p.mode == InputMode::Running && p.program_has_keys())
+    });
+    // ⌘J: type ahead instead; ⌘J again: back to the program.
+    assert!(a.dispatch(Action::ToggleInput));
+    assert!(a.terminal_pane().unwrap().typing_ahead());
+    assert!(a.dispatch(Action::ToggleInput));
+    assert!(!a.terminal_pane().unwrap().typing_ahead());
+    typ(&mut a, "x");
+    wait(&mut a, "the key arrived", |a| {
+        a.terminal_pane()
+            .is_some_and(|p| p.term().session.blocks.iter().any(|b| !b.live && b.out.plain_text().contains("got-x")))
+    });
+}
+
+#[test]
+fn panes_swap_with_their_neighbour_and_keep_focus() {
+    // Issue #17: ⌃⇧⌘ arrows.
+    let mut a = app(None, None);
+    let first = a.focused_id();
+    a.dispatch(Action::SplitRight);
+    relayout(&mut a);
+    let second = a.focused_id();
+    assert_eq!(a.tab().tree.leaves(), vec![first, second]);
+    assert!(a.dispatch(Action::SwapPane(tb_layout::Direction::Left)));
+    relayout(&mut a);
+    assert_eq!(a.tab().tree.leaves(), vec![second, first]);
+    assert_eq!(a.focused_id(), second);
+    assert!(!a.dispatch(Action::SwapPane(tb_layout::Direction::Left)), "nothing further left");
+}
+
+/// Press a pane's header, move to `to` (relayout so the drag is drawn), release.
+fn drag_header(a: &mut App, pane: tb_layout::PaneId, to: (f32, f32), release: bool) {
+    let h = a.geometry.pane(pane).unwrap().header;
+    let from = (h.x + 30.0, h.y + h.h / 2.0);
+    a.pointer_moved(from, Mods::default());
+    a.pointer_down(MouseButton::Left, Mods::default());
+    a.pointer_moved((from.0 + 20.0, from.1 + 20.0), Mods::default());
+    a.pointer_moved(to, Mods::default());
+    relayout(a);
+    if release {
+        a.pointer_up(MouseButton::Left, Mods::default());
+        relayout(a);
+    }
+}
+
+#[test]
+fn panes_move_by_dragging_their_header() {
+    // Issue #17, FEATURES §18 (demo 08, variant A).
+    use tb_layout::Direction;
+    let mut a = app(None, None);
+    let p1 = a.focused_id();
+    a.dispatch(Action::SplitRight);
+    let p2 = a.focused_id();
+    a.dispatch(Action::SplitDown);
+    let p3 = a.focused_id();
+    relayout(&mut a);
+    assert_eq!(a.tab().tree.leaves(), vec![p1, p2, p3]);
+
+    // Onto the lower part of pane 3: below it.
+    let r = a.geometry.pane(p3).unwrap().rect;
+    drag_header(&mut a, p1, (r.x + r.w / 2.0, r.y + r.h * 0.8), false);
+    let dv = a.pane_drag_view().expect("dragging");
+    assert_eq!(dv.drop, Some(tb_app::PaneDrop::Beside(p3, Direction::Down)));
+    assert!(dv.preview.is_some());
+    a.pointer_up(MouseButton::Left, Mods::default());
+    relayout(&mut a);
+    assert_eq!(a.tab().tree.leaves(), vec![p2, p3, p1]);
+    assert_eq!(a.focused_id(), p1);
+
+    // The centre of pane 2 swaps.
+    let c = center(a.geometry.pane(p2).unwrap().rect);
+    drag_header(&mut a, p1, c, true);
+    assert_eq!(a.tab().tree.leaves(), vec![p1, p3, p2]);
+
+    // Esc cancels.
+    let c = center(a.geometry.pane(p3).unwrap().rect);
+    drag_header(&mut a, p2, c, false);
+    assert!(a.handle(InputEvent::Key { key: Key::Escape, text: None, mods: Mods::default() }));
+    a.pointer_up(MouseButton::Left, Mods::default());
+    assert_eq!(a.tab().tree.leaves(), vec![p1, p3, p2]);
+
+    // Near the left edge of the whole tab: along it.
+    let area = a.geometry.panes_area;
+    drag_header(&mut a, p2, (area.x + 4.0, area.y + area.h / 2.0), true);
+    assert_eq!(a.tab().tree.leaves()[0], p2);
+    assert!(
+        matches!(&a.tab().tree.root, Node::Split { dir: tb_layout::Dir::Row, children } if children[0].0 == Node::Leaf(p2))
+    );
+
+    // Onto ＋: a tab of its own; then onto tab 1: back in it.
+    let plus = center(a.geometry.new_tab);
+    drag_header(&mut a, p3, plus, true);
+    assert_eq!(a.tabs.len(), 2);
+    assert_eq!(a.active, 1);
+    assert_eq!(a.tab().tree.leaves(), vec![p3]);
+    let tab1 = center(a.geometry.tabs[0].0);
+    drag_header(&mut a, p3, tab1, true);
+    assert_eq!(a.tabs.len(), 1, "the emptied tab closes");
+    assert_eq!(a.active, 0);
+    assert!(a.tab().tree.contains(p3));
+    assert_eq!(a.focused_id(), p3);
+    assert!(a.panes.contains_key(&p3), "the shell kept running");
+
+    // A plain click on a header is still just a click.
+    let h = a.geometry.pane(p1).unwrap().header;
+    let before = a.tab().tree.leaves();
+    click(&mut a, h.x + 30.0, h.y + h.h / 2.0);
+    assert_eq!(a.tab().tree.leaves(), before);
+    assert_eq!(a.focused_id(), p1);
 }

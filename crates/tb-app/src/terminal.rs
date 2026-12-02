@@ -30,6 +30,9 @@ const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(3);
 /// A late answer only applies if nothing was typed since Tab.
 const SHELL_COMPLETION_TIMEOUT: Duration = Duration::from_secs(1);
 pub const NOTICE_FOR: Duration = Duration::from_secs(4);
+/// Output from a running command that stops this long on an unfinished line that looks
+/// like a question (`continue? [y/N] `) hands the keys to the program (issue #15).
+const PROMPT_STALL: Duration = Duration::from_millis(300);
 
 /// Terminal state shared between the IO thread (writes) and the UI thread (reads).
 pub struct TermShared {
@@ -174,8 +177,16 @@ pub struct TerminalPane {
     /// Submitted commands not sent yet: one goes per prompt (before the first prompt, or
     /// typed ahead while the previous one hasn't started).
     queued: VecDeque<String>,
-    /// The user clicked the running command's output: keys go to the program until it ends.
-    pub raw_input: bool,
+    /// The user chose where keys go while this command runs: `Some(true)` the program
+    /// (clicked its output, or ⌘J), `Some(false)` the next command (⌘J). Cleared when it ends.
+    pub input_choice: Option<bool>,
+    /// The program turned off line editing or echo on the tty (claude, fzf, a REPL, a
+    /// password prompt): it reads keys itself.
+    tty_wants_keys: bool,
+    /// The output stopped on an unfinished line that asks something (see [`PROMPT_STALL`]).
+    asks: bool,
+    /// When the running command last printed, while the question check is pending.
+    output_at: Option<Instant>,
     /// The prompt count when the last command was sent.
     sent_at_prompt: Option<u64>,
     last_submit: Option<String>,
@@ -287,7 +298,10 @@ impl TerminalPane {
             editor: Editor::default(),
             commands: Commands::default(),
             queued: VecDeque::new(),
-            raw_input: false,
+            input_choice: None,
+            tty_wants_keys: false,
+            asks: false,
+            output_at: None,
             sent_at_prompt: None,
             last_submit: None,
             spawned: Instant::now(),
@@ -345,7 +359,27 @@ impl TerminalPane {
     /// ahead): ↩ queues the line, which is sent when the next prompt appears. Click the
     /// command's output to type into the program instead.
     pub fn typing_ahead(&self) -> bool {
-        self.mode == InputMode::Running && !self.raw_input
+        self.mode == InputMode::Running && !self.program_has_keys()
+    }
+
+    /// While a command runs: do keys go to it? The user's choice wins; else the program
+    /// gets them when it reads keys itself (tty raw / no echo) or asked a question.
+    pub fn program_has_keys(&self) -> bool {
+        self.input_choice.unwrap_or(self.tty_wants_keys || self.asks)
+    }
+
+    /// ⌘J: flip the keys between the running program and the next command.
+    pub fn toggle_input(&mut self) -> bool {
+        if self.mode != InputMode::Running {
+            return false;
+        }
+        self.input_choice = Some(!self.program_has_keys());
+        true
+    }
+
+    /// Typing ahead is under way: a question heuristic must not steal the keys mid-word.
+    fn busy_typing_ahead(&self) -> bool {
+        !self.editor.is_empty() || !self.queued.is_empty()
     }
 
     /// How many commands are waiting for the prompt.
@@ -796,11 +830,26 @@ impl TerminalPane {
             if mode == InputMode::Running || mode == InputMode::FullScreen {
                 self.scroll = 0.0;
             }
-            if mode != InputMode::Running {
-                self.raw_input = false;
+            if mode == InputMode::Running {
+                // Look once shortly after start too: a program may wait in raw mode silently.
+                self.output_at = Some(Instant::now());
+            } else {
+                self.input_choice = None;
+                self.tty_wants_keys = false;
+                self.asks = false;
+                self.output_at = None;
             }
             self.mode = mode;
             out.redraw = true;
+        }
+        if self.mode == InputMode::Running && dirty {
+            // New output: re-read the tty modes (one syscall per output burst) and restart
+            // the wait for a question.
+            let had = self.program_has_keys();
+            self.tty_wants_keys = self.pty.wants_keys();
+            self.asks = false;
+            self.output_at = Some(Instant::now());
+            out.redraw |= had != self.program_has_keys();
         }
         out
     }
@@ -840,6 +889,25 @@ impl TerminalPane {
         }
     }
 
+    /// When to look whether the running command's output stopped on a question.
+    fn stall_deadline(&self) -> Option<Instant> {
+        let pending = self.mode == InputMode::Running && self.input_choice.is_none() && !self.tty_wants_keys;
+        self.output_at.filter(|_| pending).map(|t| t + PROMPT_STALL)
+    }
+
+    /// The output stopped: does the cursor sit after something that asks for an answer?
+    fn check_stall(&mut self) -> bool {
+        self.output_at = None;
+        if self.busy_typing_ahead() {
+            return false;
+        }
+        // The tty may have changed without output (a program waiting in raw mode).
+        self.tty_wants_keys = self.pty.wants_keys();
+        let line = self.term().session.emu.text_before_cursor();
+        self.asks = line.as_deref().is_some_and(looks_like_question);
+        self.program_has_keys()
+    }
+
     fn startup_deadline(&self) -> Option<Instant> {
         let t = self.term();
         (t.session.phase == Phase::Startup && !t.session.integrated).then_some(self.spawned + INTEGRATION_TIMEOUT)
@@ -847,7 +915,7 @@ impl TerminalPane {
 
     pub fn next_deadline(&self) -> Option<Instant> {
         let notice = self.notice.as_ref().map(|(_, t)| *t + NOTICE_FOR);
-        [notice, self.startup_deadline()].into_iter().flatten().min()
+        [notice, self.startup_deadline(), self.stall_deadline()].into_iter().flatten().min()
     }
 
     /// Run due timers. Returns true if a redraw is due.
@@ -856,6 +924,9 @@ impl TerminalPane {
         if self.notice.as_ref().is_some_and(|(_, t)| now >= *t + NOTICE_FOR) {
             self.notice = None;
             redraw = true;
+        }
+        if self.stall_deadline().is_some_and(|t| now >= t) {
+            redraw |= self.check_stall();
         }
         if self.startup_deadline().is_some_and(|t| now >= t) {
             log::warn!("no shell integration after {INTEGRATION_TIMEOUT:?}: plain terminal mode");
@@ -870,6 +941,13 @@ impl TerminalPane {
         }
         redraw
     }
+}
+
+/// An unfinished line that waits for an answer: `continue? [y/N] `, `Password:`,
+/// `Overwrite (y/n)`, `> `. Progress lines (`45%`, `Downloading...`) don't match.
+fn looks_like_question(line: &str) -> bool {
+    let t = line.trim_end();
+    t.chars().last().is_some_and(|c| matches!(c, '?' | ':' | ']' | ')' | '>'))
 }
 
 impl Drop for TerminalPane {
@@ -901,6 +979,16 @@ fn integration(env: &mut Vec<(String, String)>, pane: u64) -> Option<Runtime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questions_are_recognised() {
+        for q in ["Are you sure you want to continue? [y/N] ", "Password:", "Overwrite (y/n)", "> "] {
+            assert!(looks_like_question(q), "{q}");
+        }
+        for q in ["Downloading...", "[=====>    ] 45%", "Compiling foo v0.1.0", "   "] {
+            assert!(!looks_like_question(q), "{q}");
+        }
+    }
 
     #[test]
     fn git_branch_reads_head() {
