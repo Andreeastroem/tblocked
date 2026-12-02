@@ -35,7 +35,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zsh xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends zsh xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 fontconfig fonts-dejavu-core fonts-wqy-microhei
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2

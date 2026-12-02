@@ -55,12 +55,6 @@ pub fn parse_completion(text: &str) -> Option<ShellCompletion> {
     Some(ShellCompletion { seq, ignored_prefix, candidates })
 }
 
-/// `~/Library/Application Support/tblocked`.
-pub fn support_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tblocked"))
-}
-
 /// Write the zsh scripts under `base/shell/zsh` (only files whose content changed) and
 /// return that directory: it becomes zsh's ZDOTDIR.
 pub fn install(base: &Path) -> io::Result<PathBuf> {
