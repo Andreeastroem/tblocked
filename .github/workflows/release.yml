@@ -5,6 +5,8 @@ name: release
 #   - Pushing a tag v* by hand still works (e.g. an -rc from a branch), but fails if the tag
 #     doesn't match Cargo.toml, so a released binary always reports its own version.
 # Versions with a suffix (0.2.0-rc1) publish as pre-releases.
+# Release notes: the version's section of CHANGELOG.md (scripts/bump.sh writes it with
+# git-cliff), plus the install footer below. No section: GitHub's generated notes instead.
 on:
   push:
     branches: [main]
@@ -62,11 +64,22 @@ jobs:
         run: ditto -c -k --keepParent target/tblocked.app "tblocked-${{ steps.v.outputs.tag }}-arm64.zip"
       - name: Publish
         if: steps.v.outputs.publish == '1'
-        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ steps.v.outputs.tag }}" }
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          TAG: "${{ steps.v.outputs.tag }}"
+          VERSION: "${{ steps.v.outputs.version }}"
         # On a main push this also creates the tag, at the merged commit. (A tag made with
         # the workflow token doesn't trigger this workflow again.)
         run: |
           pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
+          # The lines after "## [<version>]" up to the next "## [" heading.
+          awk -v h="## [$VERSION]" 'index($0, "## [") == 1 { if (p) exit; p = index($0, h) == 1; next } p' \
+            CHANGELOG.md 2>/dev/null >notes.md || true
+          generate=""
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::no CHANGELOG.md section for $VERSION; using GitHub's generated notes"
+            generate="--generate-notes"; : >notes.md
+          fi
+          printf '\n---\n\n%s\n' "Unsigned build (Apple Silicon). First launch: run \`xattr -dr com.apple.quarantine tblocked.app\`, or try to open it once and then click Open Anyway in System Settings → Privacy & Security. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3." >>notes.md
           gh release create "$TAG" "tblocked-$TAG-arm64.zip" $pre --target "$GITHUB_SHA" \
-            --title "$TAG" --generate-notes \
-            --notes "Unsigned build (Apple Silicon). First launch: run \`xattr -dr com.apple.quarantine tblocked.app\`, or try to open it once and then click Open Anyway in System Settings → Privacy & Security. Licensed PolyForm Noncommercial 1.0.0. Plugins need python3."
+            --title "$TAG" $generate --notes-file notes.md
