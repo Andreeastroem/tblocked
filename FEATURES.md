@@ -69,7 +69,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ☑️ The input is **our own text editor**, pinned to the bottom of the pane. It is not zsh's line editor. On ↩ the command text goes to the shell. (See the HANDOVER risks: what happens to keystrokes while a command is running, and tab completion.)
 - ☑️ macOS text editing: ⌥⌫ / ⌥⌦ delete a word · ⌘⌫ / ⌘⌦ delete to line start / end · ⌥← → jump a word · ⌘← → go to line start / end · ⇧ + any movement selects · ⌘Z / ⇧⌘Z undo / redo.
 - ☑️ ⇧↩ inserts a newline (multi-line commands) · ↩ runs.
-- ☑️ fish-style **ghost suggestion** from history. Accept it with → at the end of the line, or with Tab.
+- ☑️ fish-style **ghost suggestion** from history. Accept it with → at the end of the line. 🟡 Tab never takes it (issue #18, see §19).
 - ☑️ ↑ / ↓ browse history only when the caret is on the first or last line.
 - ☑️ Ctrl+C clears the input, or interrupts the running block (SIGINT).
 - ✅ **⌥ while a command runs** (ssh, REPLs): left ⌥ acts as Meta, right ⌥ types special characters (`option_as_meta = "left"`, configurable). At the prompt our editor handles ⌥ itself. (Decided 2026-11-28.)
@@ -78,7 +78,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ☑️ Choices made while building Phase 1 (accepted by the user 2026-11-28):
   - ↑ with text already typed browses **only the history entries that start with that text** (like zsh's `up-line-or-beginning-search`); with an empty input it browses everything.
   - Shell-habit keys at the prompt: Ctrl+A / Ctrl+E line start / end, Ctrl+K / Ctrl+U delete to line end / start, Ctrl+W delete word, Ctrl+L clears the blocks (like ⌘K), and left ⌥ + B / F / D as word left / right / delete word.
-  - Tab with no ghost suggestion completes locally: one match is inserted; several insert their common prefix and open a small menu above the input (Tab / ⇧Tab or ↑↓ move, ↩ picks without running, Esc closes).
+  - Tab completes locally (🟡 even when a ghost suggestion shows, §19): one match is inserted; several insert their common prefix and open a small menu above the input (Tab / ⇧Tab or ↑↓ move, ↩ picks without running, Esc closes).
   - ↩ on an empty input does nothing (no empty block).
   - An **incomplete command** (open quote, `for` without `done`) is not left hanging in the shell: it comes back into the editor with a notice, so you finish it with ⇧↩ and run it again.
   - ⌘↑ / ⌘↓ stay unbound until block selection lands (§3). *(Bound in Phase 3.)*
@@ -247,7 +247,7 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 | editor | ⌥⌫ ⌥⌦ · ⌘⌫ ⌘⌦ | delete word · delete to line start/end |
 | editor | ⌥← → · ⌘← → (+⇧) | jump a word · line start/end (select) |
 | editor | ⇧↩ · ↩ | newline · run |
-| editor | → (at end) / Tab | accept ghost suggestion |
+| editor | → (at end) | accept ghost suggestion (not Tab) |
 | editor | ↑ / ↓ · Ctrl+C · ⌘Z / ⇧⌘Z | history · clear input or interrupt · undo / redo |
 
 Note: ⌘M normally minimizes on macOS; we override it, as Wave does.
@@ -390,3 +390,6 @@ All items ☑️ accepted 2026-11-28 (items 1–3 and 5–10 in the first round;
 20. ☑️ **Plugin decorations:** `[[decoration]]` rules (`regex`, `action = "open"`, `count = "<word>"`, `tone`) in any enabled plugin's manifest, applied by tblocked itself (no process). `action = "open"` makes matches links next to the built-in URL and `path:line[:col]` links (never over one of those); a click opens the match in vim, a bare path at its first line. `count` adds a badge to the header of finished blocks: "2 errors" (plural added unless the word ends in s), in the rule's tone (default warn). Counting happens once per finished block, over at most 50,000 lines, and is redone when plugins change. Search highlights still win over links (§14.4). `tb plugin check` reports the rule counts; a rule with neither `action` nor `count` is rejected.
 21. ☑️ **⌘F in widget, plugin and manager panes** (§14.3): ⌘F (or the palette's "Search this pane") opens a one-row bar at the top of the pane: the query field, `Aa` and `.*` toggles, a `3 / 12` count, ↑ ↓ and ✕. The view's visible text is searched run by run (a table cell, a stat, a line of text): runs with a match get a highlight, the current one a stronger one, and the pane scrolls to it. ↩ / ⇧↩ or ⌘G / ⇧⌘G step through matches (wrapping), Esc or ✕ closes. In the plugin manager it searches the active tab (`plugin.toml`, source, protocol log). The count is of runs with a match, not of every occurrence. Search-all-panes still covers terminal panes only (§14.3).
 
+## 19. Choices from GitHub issues (branch `issue-18`, 2026-12-02)
+
+1. 🟡 **Completion before history** (issue #18): Tab always completes first (paths, commands, then zsh's answer for arguments), so `cd ~/code` + Tab lists the folders there, not the last `cd` from history. The history ghost still shows dimmed and → still accepts it, but Tab never does, not even when completion finds nothing: a history path recorded in another folder (`cd code/programs/tblocked` typed in `~/Public`) doesn't exist from here. A folder zsh lists without its slash (`code`) counts as the same candidate as ours (`code/`), so it doesn't open a menu of one folder twice.
