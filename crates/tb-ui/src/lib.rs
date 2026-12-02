@@ -312,6 +312,7 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
     // Panes.
     let tab = app.tab();
     let area = g.workspace.inset((WORKSPACE_PAD * s).round());
+    g.panes_area = area;
     // Panes too short for their view collapse to a header strip (pass 1: by their slot);
     // the strips then keep just their height and the rest goes to their neighbours (pass 2).
     let strip_h = (HEADER * s).round();
@@ -701,6 +702,11 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         scene.layers.extend(out.layers);
     }
 
+    // ---- dragging a pane by its header (FEATURES §18) ----
+    if let Some(dv) = app.pane_drag_view() {
+        scene.layers.push(draw_pane_drag(app, g, &dv, &t, small, s));
+    }
+
     // ---- magnify: blur what is behind, dim it, draw the pane above ----
     if let Some(m) = &g.magnify {
         // The empty slot would show the bare wallpaper, brighter than the glass panes around
@@ -806,6 +812,53 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
     }
 
     Frame { scene, panes: frame_panes }
+}
+
+/// A pane drag: the dragged pane dimmed, a filled dashed box where it will land (the
+/// target's old slot too, for a swap), the tab or ＋ it would move to, and a label.
+fn draw_pane_drag(app: &App, g: &Geometry, dv: &tb_app::DragView, t: &Tones, small: CellMetrics, s: f32) -> Layer {
+    let mut l = Layer::default();
+    let line = (2.0 * s).round().max(1.0);
+    let r = t.k.radius * s;
+    if let Some(pg) = g.pane(dv.pane) {
+        l.quads.push(Quad::rounded(pg.rect, Rgba::new(0.0, 0.0, 0.0, 0.35), r));
+    }
+    let landing = |l: &mut Layer, rect: Rect, color: Rgba| {
+        l.quads.push(Quad::rounded(rect, color.with_alpha(0.16), r));
+        dashed(l, rect, color.with_alpha(0.9), line, 6.0 * s, 4.0 * s);
+    };
+    if let Some(tree) = &dv.preview {
+        let placed = tree.place(g.panes_area, (GAP * s).round());
+        if let Some(rect) = placed.rect(dv.pane) {
+            landing(&mut l, rect, t.accent);
+        }
+        if let Some(tb_app::PaneDrop::Swap(other)) = dv.drop
+            && let Some(rect) = placed.rect(other)
+        {
+            landing(&mut l, rect, t.k.accent2);
+        }
+    }
+    match dv.drop {
+        Some(tb_app::PaneDrop::Tab(i)) => {
+            if let Some((rect, _)) = g.tabs.get(i) {
+                landing(&mut l, rect.inset((3.0 * s).round()), t.accent);
+            }
+        }
+        Some(tb_app::PaneDrop::NewTab) => landing(&mut l, g.new_tab, t.accent),
+        _ => {}
+    }
+    if let Some(drop) = dv.drop {
+        let text = drop.describe(app);
+        let pad = (8.0 * s).round();
+        let w = width(&text) as f32 * small.width + 2.0 * pad;
+        let h = small.height + pad;
+        let x = (app.pointer.0 + 14.0 * s).min(g.window.w - w - 4.0 * s).max(0.0);
+        let y = (app.pointer.1 + 16.0 * s).min(g.window.h - h - 4.0 * s).max(0.0);
+        let bx = Rect::new(x.round(), y.round(), w.round(), h.round());
+        l.quads.push(Quad::rounded(bx, t.surface.with_alpha(0.96), (6.0 * s).round()));
+        small_text(&mut l, small, bx.x + pad, bx.y + (pad / 2.0).round(), &text, t.fg, w);
+    }
+    l
 }
 
 /// Dashed rectangle outline made of small quads.

@@ -802,7 +802,7 @@ impl App {
                         // Clicking the running command's output: keys go to the program.
                         let live = pane.term().session.blocks.iter().any(|x| x.id == b && x.live);
                         if live && pane.mode == crate::InputMode::Running {
-                            pane.raw_input = true;
+                            pane.input_choice = Some(true);
                         }
                         true
                     }

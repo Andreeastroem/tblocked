@@ -53,7 +53,7 @@ pub enum Action {
     Clear,
     /// ↩: run (or accept the completion menu's choice).
     Submit,
-    /// Tab: accept the ghost suggestion, else complete; in the menu, the next item.
+    /// Tab: complete; in the menu, the next item.
     Complete,
     /// ⇧Tab: the previous menu item.
     CompleteBack,
@@ -233,17 +233,8 @@ impl Editor {
                 *self = Editor::default();
                 return Outcome::Submit(text);
             }
-            Action::Complete => {
-                if let Some(g) = self.ghost.clone()
-                    && self.caret == self.buf.len()
-                {
-                    self.snapshot(false);
-                    self.insert_at_caret(&g);
-                    Outcome::Changed
-                } else {
-                    self.complete(ctx)
-                }
-            }
+            // Tab only completes: history is decoration, taken with → (#18).
+            Action::Complete => self.complete(ctx),
             Action::CompleteBack | Action::Escape => Outcome::Ignored,
         };
         if out == Outcome::Changed {
@@ -291,6 +282,7 @@ impl Editor {
     }
 
     fn complete(&mut self, ctx: &mut Ctx<'_>) -> Outcome {
+        self.shell = None;
         if self.selection().is_some() {
             return Outcome::Ignored;
         }
@@ -324,8 +316,10 @@ impl Editor {
             return false;
         }
         let mut merged = p.local.clone();
+        // zsh lists a folder without its slash: `code` and our `code/` are one candidate.
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
         for c in candidates {
-            if !merged.iter().any(|m| m.insert == c.insert) {
+            if !merged.iter().any(|m| same(&m.insert, &c.insert)) {
                 merged.push(c);
             }
         }
@@ -772,9 +766,62 @@ mod tests {
         assert_eq!(t.e.ghost(), Some("est --workspace"));
         t.mv(Motion::WordRight, false);
         assert_eq!(t.e.text(), "cargo test");
+        // Tab never takes the ghost (#18), not even when completion finds nothing.
         t.act(Action::Complete);
-        assert_eq!(t.e.text(), "cargo test --workspace");
-        assert_eq!(t.e.ghost(), None);
+        assert!(!t.e.offer_shell_completions("", vec![]));
+        assert_eq!(t.e.text(), "cargo test");
+        let mut t = T::new(&["zzqx-tool --flag"]);
+        t.typ("zzqx-t");
+        assert_eq!(t.act(Action::Complete), Outcome::Ignored);
+        assert_eq!(t.e.text(), "zzqx-t");
+    }
+
+    #[test]
+    fn tab_lists_real_folders_before_history() {
+        // Issue #18: `cd ~/code` + Tab offered the last `cd` from history.
+        let dir = std::env::temp_dir().join(format!("tb-editor-cd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["code/programs/tblocked", "code/web"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let root = dir.to_str().unwrap();
+        let mut t = T::new(&[&format!("cd {root}/code/programs/tblocked")]);
+        t.typ(&format!("cd {root}/code"));
+        assert_eq!(t.e.ghost(), Some("/programs/tblocked"), "history still decorates");
+        let mut ctx = Ctx { history: &t.h, cwd: &dir, commands: &mut t.c };
+        t.e.handle(Action::Complete, &mut ctx);
+        assert_eq!(t.e.text(), format!("cd {root}/code/"));
+        t.e.handle(Action::Complete, &mut ctx);
+        let items: Vec<_> = t.e.menu().expect("a menu of the folders").items.iter().map(|c| c.label.clone()).collect();
+        assert_eq!(items, ["programs/", "web/"]);
+        // A late shell answer with nothing new keeps the menu.
+        assert!(!t.e.offer_shell_completions("", vec![]));
+        assert!(t.e.menu().is_some());
+        // → still takes the ghost.
+        let mut t = T::new(&[&format!("cd {root}/code/programs/tblocked")]);
+        t.typ(&format!("cd {root}/code"));
+        t.mv(Motion::Right, false);
+        assert_eq!(t.e.text(), format!("cd {root}/code/programs/tblocked"));
+        // Relative, as reported: `cd code` + Tab where `code/` exists. zsh answers `code`
+        // (no slash): the same folder, so no menu.
+        let mut t = T::new(&["cd code/programs/tblocked"]);
+        t.typ("cd code");
+        let mut ctx = Ctx { history: &t.h, cwd: &dir, commands: &mut t.c };
+        t.e.handle(Action::Complete, &mut ctx);
+        assert_eq!(t.e.text(), "cd code/");
+        let zsh = Candidate { insert: "code".into(), label: "code".into(), is_dir: true };
+        assert!(!t.e.offer_shell_completions("", vec![zsh]));
+        assert_eq!(t.e.text(), "cd code/");
+        assert!(t.e.menu().is_none());
+        // And where there is no `code/`: Tab leaves the line alone.
+        let mut t = T::new(&["cd code/programs/tblocked"]);
+        t.typ("cd code");
+        let elsewhere = dir.join("code/web");
+        let mut ctx = Ctx { history: &t.h, cwd: &elsewhere, commands: &mut t.c };
+        t.e.handle(Action::Complete, &mut ctx);
+        assert!(!t.e.offer_shell_completions("", vec![]));
+        assert_eq!(t.e.text(), "cd code");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

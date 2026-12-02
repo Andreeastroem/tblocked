@@ -147,20 +147,77 @@ impl Tree {
 
     /// Put `new` next to `target` (after it). Returns false if `target` isn't here.
     pub fn split(&mut self, target: PaneId, new: PaneId, dir: Dir) -> bool {
+        let side = if dir == Dir::Row { Direction::Right } else { Direction::Down };
+        self.insert_beside(target, new, side)
+    }
+
+    /// Put `new` on `side` of `target`: a sibling taking half of the target's share when
+    /// the parent splits that way, else the target's slot is split in two.
+    pub fn insert_beside(&mut self, target: PaneId, new: PaneId, side: Direction) -> bool {
         let Some(path) = self.root.path_to(target) else { return false };
+        let (dir, before) = side_dir(side);
         self.split_from.insert(new, target);
         if let Some((&last, parent)) = path.split_last()
             && let Some(Node::Split { dir: pdir, children }) = self.root.at_mut(parent)
             && *pdir == dir
         {
-            // Same direction as the parent: a sibling, taking half of the target's share.
             let half = children[last].1 / 2.0;
             children[last].1 = half;
-            children.insert(last + 1, (Node::Leaf(new), half));
+            children.insert(if before { last } else { last + 1 }, (Node::Leaf(new), half));
             return true;
         }
         let node = self.root.at_mut(&path).expect("path from path_to");
-        *node = Node::Split { dir, children: vec![(Node::Leaf(target), 0.5), (Node::Leaf(new), 0.5)] };
+        let pair = if before { [new, target] } else { [target, new] };
+        *node = Node::Split { dir, children: pair.map(|p| (Node::Leaf(p), 0.5)).into() };
+        true
+    }
+
+    /// Drag-and-drop onto an edge of another pane (FEATURES §18): take `pane` out and put
+    /// it on `side` of `target`. False if either is missing, they are the same, or `pane`
+    /// is the only pane.
+    pub fn move_beside(&mut self, pane: PaneId, target: PaneId, side: Direction) -> bool {
+        if pane == target || !self.contains(target) || self.remove(pane) != Removed::Done {
+            return false;
+        }
+        self.insert_beside(target, pane, side)
+    }
+
+    /// Drop near an edge of the whole tab: `pane` runs along that edge with a third of the
+    /// space.
+    pub fn move_to_edge(&mut self, pane: PaneId, side: Direction) -> bool {
+        if self.remove(pane) != Removed::Done {
+            return false;
+        }
+        let (dir, before) = side_dir(side);
+        let leaf = (Node::Leaf(pane), 1.0 / 3.0);
+        match &mut self.root {
+            Node::Split { dir: d, children } if *d == dir => {
+                children.iter_mut().for_each(|(_, s)| *s *= 2.0 / 3.0);
+                if before { children.insert(0, leaf) } else { children.push(leaf) }
+            }
+            root => {
+                let old = (std::mem::replace(root, Node::Leaf(pane)), 2.0 / 3.0);
+                *root = Node::Split { dir, children: if before { vec![leaf, old] } else { vec![old, leaf] } };
+            }
+        }
+        true
+    }
+
+    /// Swap two panes' places; every slot keeps its size (Wave's "swap" drop, ⌃⇧⌘ arrows).
+    /// Returns false unless both are here and differ.
+    pub fn swap(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b || !self.contains(a) || !self.contains(b) {
+            return false;
+        }
+        fn walk(n: &mut Node, a: PaneId, b: PaneId) {
+            match n {
+                Node::Leaf(p) if *p == a => *p = b,
+                Node::Leaf(p) if *p == b => *p = a,
+                Node::Leaf(_) => {}
+                Node::Split { children, .. } => children.iter_mut().for_each(|(c, _)| walk(c, a, b)),
+            }
+        }
+        walk(&mut self.root, a, b);
         true
     }
 
@@ -342,6 +399,16 @@ fn place(
 
 /// The pane next to `from` in direction `d`: among the panes on that side that overlap it
 /// on the other axis, the nearest, then the one with the most overlap.
+/// The split direction a side belongs to, and whether it comes first.
+fn side_dir(side: Direction) -> (Dir, bool) {
+    match side {
+        Direction::Left => (Dir::Row, true),
+        Direction::Right => (Dir::Row, false),
+        Direction::Up => (Dir::Col, true),
+        Direction::Down => (Dir::Col, false),
+    }
+}
+
 pub fn neighbor(placed: &Placed, from: PaneId, d: Direction) -> Option<PaneId> {
     let a = placed.rect(from)?;
     let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| (a1.min(b1) - a0.max(b0)).max(0.0);
@@ -577,5 +644,62 @@ mod tests {
         // A leaf with only `type`.
         let leaf: Spec = toml::from_str("type = \"terminal\"\ncwd = \"~\"").unwrap();
         assert!(matches!(leaf, Spec::Leaf(LeafSpec { ref kind, .. }) if kind == "terminal"));
+    }
+
+    #[test]
+    fn swap_trades_places_and_keeps_sizes() {
+        let mut t = Tree::new(1);
+        t.split(1, 2, Dir::Row);
+        t.split(2, 3, Dir::Col);
+        let before = t.clone();
+        assert!(t.swap(1, 3));
+        assert_eq!(t.leaves(), vec![3, 2, 1]);
+        assert!(!t.swap(1, 1));
+        assert!(!t.swap(1, 9));
+        t.swap(3, 1);
+        assert_eq!(t.root, before.root);
+    }
+
+    #[test]
+    fn moving_beside_a_pane_follows_the_drop_side() {
+        // row(1, col(2, 3))
+        let mut t = Tree::new(1);
+        t.split(1, 2, Dir::Row);
+        t.split(2, 3, Dir::Col);
+        // 3 left of 1: a sibling in the row, before 1; the column collapses to 2.
+        assert!(t.move_beside(3, 1, Direction::Left));
+        assert_eq!(t.leaves(), vec![3, 1, 2]);
+        assert!(matches!(&t.root, Node::Split { dir: Dir::Row, children } if children.len() == 3));
+        // 3 above 2: 2's slot splits into a column, 3 first.
+        assert!(t.move_beside(3, 2, Direction::Up));
+        assert_eq!(t.leaves(), vec![1, 3, 2]);
+        assert!(!t.move_beside(1, 1, Direction::Up));
+        assert!(!t.move_beside(1, 9, Direction::Up));
+        let shares: f32 = match &t.root {
+            Node::Split { children, .. } => children.iter().map(|(_, s)| s).sum(),
+            _ => 0.0,
+        };
+        assert!((shares - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn moving_to_a_tab_edge_spans_it() {
+        let mut t = Tree::new(1);
+        t.split(1, 2, Dir::Row);
+        t.split(2, 3, Dir::Row);
+        assert!(t.move_to_edge(3, Direction::Down));
+        match &t.root {
+            Node::Split { dir: Dir::Col, children } => {
+                assert_eq!(children.len(), 2);
+                assert_eq!(children[1].0, Node::Leaf(3));
+                assert!((children[1].1 - 1.0 / 3.0).abs() < 1e-4);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Same direction as the root: joins it.
+        assert!(t.move_to_edge(1, Direction::Up));
+        assert_eq!(t.leaves(), vec![1, 2, 3]);
+        let mut one = Tree::new(1);
+        assert!(!one.move_to_edge(1, Direction::Left), "the only pane stays");
     }
 }

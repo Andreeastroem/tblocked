@@ -212,6 +212,8 @@ pub struct Geometry {
     pub tab_menu: Rect,
     pub rail: Option<Rect>,
     pub workspace: Rect,
+    /// Where the active tab's panes are laid out (the workspace minus its padding).
+    pub panes_area: Rect,
     /// Panes of the active tab, tree order.
     pub panes: Vec<PaneGeom>,
     pub gaps: Vec<Gap>,
