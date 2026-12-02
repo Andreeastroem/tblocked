@@ -42,7 +42,7 @@ const ROWS: &[(Src, &str)] = &[
     (Src::Actions(&["toggle_input"]), "While a command runs: keys to it ⇄ type the next command"),
     (Src::Fixed("Esc"), "Close the topmost layer; goes to the program while one runs"),
     (Src::Fixed("⌥⌫  ⌘⌫  ⌥←→  ⌘←→  ⇧↩"), "Editor: word / line delete and motion · newline"),
-    (Src::Fixed("→  Tab  ↑↓  ⌃C"), "Accept ghost text · history · clear or interrupt"),
+    (Src::Fixed("→  Tab  ↑↓  ⌃C"), "Accept ghost text · complete · history · clear or interrupt"),
     (Src::Fixed("s  (in a widget)"), "Cycle the table's sort column; click a header to sort"),
     (Src::Fixed("Tab  ⇧Tab  ←→  ↩  (theme drawer)"), "Move between controls · nudge a slider (⇧ ×10) · press"),
     (Src::Actions(&["quit"]), "Quit"),
