@@ -93,6 +93,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
 - ☑️ A theme is about 10 values; every other color (dim text, borders, hover, selection) is derived from them:
   - **Background:** `solid | linear | mesh`, with 3 colors and an angle.
   - **Pane:** tint, opacity, blur, border strength, corner radius.
+  - ✅ **Pane borders** (issue #25, 2026-12-10): optional keys in `[theme.pane]` for the borders, unset = today's look. `border_color` (unfocused panes, at `border` strength; default white on dark themes, black on light ones), `active_border_color` (the focused pane; default the accent), `active_border_opacity` (default 0.6), `active_radius` (the focused pane's corner radius, 0–32; default `radius`). Presets leave them unset, so picking a preset resets them. The theme drawer's PANES section has a "borders" row (unfocused · focused colour) and "active" / "act. rad" sliders.
   - **Text:** foreground, accent, secondary accent.
 - ✅ **Ghost suggestion text** = the foreground at `suggestion_opacity` (default 0.45).
 - ☑️ A live **theme editor** (⌘,) writes `config.toml`. Presets: glass night (default), aurora, sunset, paper, ember.
@@ -118,6 +119,11 @@ opacity = 0.55
 blur = 18
 border = 0.10
 radius = 10
+# optional, unset = the defaults below
+# border_color = "#ffffff"          # unfocused panes (white on dark themes, black on light)
+# active_border_color = "#7aa2f7"   # focused pane (the accent)
+# active_border_opacity = 0.6
+# active_radius = 10                # focused pane's corner radius (`radius`)
 ```
 
 ## 8. Plugins (demos 03, 04)

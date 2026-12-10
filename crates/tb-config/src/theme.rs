@@ -100,6 +100,26 @@ pub struct PaneConfig {
     pub border: f32,
     /// Corner radius in points.
     pub radius: f32,
+    /// Border colour of the unfocused panes (its strength is `border`). Unset: white on
+    /// dark themes, black on light ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<Color>,
+    /// Border colour of the focused pane. Unset: the accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_border_color: Option<Color>,
+    /// Strength (alpha) of the focused pane's border.
+    #[serde(default = "default_active_border_opacity")]
+    pub active_border_opacity: f32,
+    /// Corner radius of the focused pane in points. Unset: `radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_radius: Option<f32>,
+}
+
+/// The focused pane's border strength before it was a theme value (issue #25).
+pub const DEFAULT_ACTIVE_BORDER_OPACITY: f32 = 0.6;
+
+fn default_active_border_opacity() -> f32 {
+    DEFAULT_ACTIVE_BORDER_OPACITY
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -153,6 +173,8 @@ impl ThemeConfig {
         p.blur = p.blur.clamp(0.0, 64.0);
         p.border = p.border.clamp(0.0, 1.0);
         p.radius = p.radius.clamp(0.0, 32.0);
+        p.active_border_opacity = p.active_border_opacity.clamp(0.0, 1.0);
+        p.active_radius = p.active_radius.map(|r| r.clamp(0.0, 32.0));
         self.background.angle = self.background.angle.rem_euclid(360.0);
         self.background.opacity = self.background.opacity.clamp(0.0, 1.0);
         self
@@ -255,7 +277,17 @@ pub fn preset(name: &str) -> Option<ThemeConfig> {
         dim_text: 0.7,
         drawer_opacity: 0.72,
         background: BackgroundConfig { kind: bg, colors: colors.map(c), angle, opacity: 1.0 },
-        pane: PaneConfig { tint: c(tint), opacity, blur, border, radius },
+        pane: PaneConfig {
+            tint: c(tint),
+            opacity,
+            blur,
+            border,
+            radius,
+            border_color: None,
+            active_border_color: None,
+            active_border_opacity: DEFAULT_ACTIVE_BORDER_OPACITY,
+            active_radius: None,
+        },
     })
 }
 
@@ -272,6 +304,12 @@ pub struct Tokens {
     /// Border alpha.
     pub border: f32,
     pub radius: f32,
+    /// Border of the unfocused panes.
+    pub pane_border: Rgba,
+    /// Border of the focused pane.
+    pub active_border: Rgba,
+    /// Corner radius of the focused pane in points.
+    pub active_radius: f32,
     pub fg: Rgba,
     pub fg_dim: Rgba,
     pub ghost: Rgba,
@@ -319,6 +357,14 @@ impl Tokens {
             blur: t.pane.blur,
             border: t.pane.border,
             radius: t.pane.radius,
+            pane_border: t.pane.border_color.map_or(ink, Color::rgba).with_alpha(t.pane.border),
+            active_border: t
+                .pane
+                .active_border_color
+                .unwrap_or(t.accent)
+                .rgba()
+                .with_alpha(t.pane.active_border_opacity),
+            active_radius: t.pane.active_radius.unwrap_or(t.pane.radius),
             fg: t.foreground.rgba(),
             fg_dim: t.foreground.mix(t.pane.tint, 1.0 - t.dim_text).rgba(),
             ghost: t.foreground.rgba().with_alpha(t.suggestion_opacity),
@@ -367,6 +413,33 @@ mod tests {
         // fg_dim = mix(foreground, tint, .45), as the demo's applyTheme() computes it.
         assert_eq!(Color::parse("#d7dae0").unwrap().mix(Color::parse("#141824").unwrap(), 0.45).to_string(), "#7f838b");
         assert_eq!(night.ghost.a, 0.45);
+    }
+
+    #[test]
+    fn pane_borders_default_to_the_old_look() {
+        for name in PRESETS {
+            let t = preset(name).unwrap();
+            let k = Tokens::derive(&t);
+            assert_eq!(k.pane_border, k.line, "{name}");
+            assert_eq!(k.active_border, t.accent.rgba().with_alpha(0.6), "{name}");
+            assert_eq!(k.active_radius, t.pane.radius, "{name}");
+        }
+    }
+
+    #[test]
+    fn pane_borders_can_be_set() {
+        let mut t = preset("glass night").unwrap();
+        t.pane.border_color = Some(Color([0x10, 0x20, 0x30]));
+        t.pane.active_border_color = Some(Color([0xff, 0, 0]));
+        t.pane.active_border_opacity = 0.9;
+        t.pane.active_radius = Some(99.0);
+        let t = t.clamped();
+        assert_eq!(t.pane.active_radius, Some(32.0));
+        let k = Tokens::derive(&t);
+        assert_eq!(k.pane_border, Rgba::rgb8(0x10, 0x20, 0x30).with_alpha(t.pane.border));
+        assert_eq!(k.active_border, Rgba::rgb8(0xff, 0, 0).with_alpha(0.9));
+        assert_eq!(k.active_radius, 32.0);
+        assert_eq!(k.radius, 10.0);
     }
 
     #[test]
