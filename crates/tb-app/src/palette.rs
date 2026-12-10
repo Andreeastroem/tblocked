@@ -178,6 +178,9 @@ impl App {
         if term {
             v.push(self.item("blocks & search", "Filter lines in current block", "filter_lines"));
             v.push(self.item("blocks & search", "Fold / unfold current block", "fold_block"));
+            v.push(self.item("blocks & search", "Copy current block: command and output", "copy_block"));
+            v.push(self.item("blocks & search", "Copy current block's output", "copy_output"));
+            v.push(self.item("blocks & search", "Copy current block's command", "copy_command"));
             v.push(self.item("blocks & search", "Auto-fold: toggle", "auto_fold"));
             v.push(self.item("blocks & search", "Clear blocks", "clear_blocks"));
             v.push(self.item("blocks & search", "Keys: running program ⇄ next command", "toggle_input"));

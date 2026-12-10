@@ -63,6 +63,12 @@ pub enum Action {
     FilterLines,
     SelectPrevBlock,
     SelectNextBlock,
+    /// Copy the current block (the selected one, else the last): command line and output
+    /// (issue #24). ⌘C does this while a block is selected.
+    CopyBlock,
+    /// Copy only the current block's output, or only its command.
+    CopyOutput,
+    CopyCommand,
     /// While a command runs: keys to the program, or to the next command (issue #15).
     ToggleInput,
     Quit,
@@ -115,6 +121,9 @@ impl Action {
             Action::FilterLines => "filter_lines".into(),
             Action::SelectPrevBlock => "select_prev_block".into(),
             Action::SelectNextBlock => "select_next_block".into(),
+            Action::CopyBlock => "copy_block".into(),
+            Action::CopyOutput => "copy_output".into(),
+            Action::CopyCommand => "copy_command".into(),
             Action::ToggleInput => "toggle_input".into(),
             Action::Quit => "quit".into(),
         }
@@ -180,6 +189,9 @@ impl Action {
             "filter_lines" => Action::FilterLines,
             "select_prev_block" => Action::SelectPrevBlock,
             "select_next_block" => Action::SelectNextBlock,
+            "copy_block" => Action::CopyBlock,
+            "copy_output" => Action::CopyOutput,
+            "copy_command" => Action::CopyCommand,
             "toggle_input" => Action::ToggleInput,
             "quit" => Action::Quit,
             _ => return None,
@@ -423,7 +435,14 @@ mod tests {
         assert_eq!(k.lookup(&Key::Char("t".into()), &Mods { shift: true, ..cmd() }), Some(Action::NewTab));
         assert_eq!(w.len(), 2, "{w:?}");
         assert_eq!(Chord::parse("cmd++").unwrap().key, Key::Char("+".into()));
-        for a in [Action::GotoTab(4), Action::Focus(Direction::Up), Action::ThemeDrawer] {
+        for a in [
+            Action::GotoTab(4),
+            Action::Focus(Direction::Up),
+            Action::ThemeDrawer,
+            Action::CopyBlock,
+            Action::CopyOutput,
+            Action::CopyCommand,
+        ] {
             assert_eq!(Action::parse(&a.name()), Some(a));
         }
     }

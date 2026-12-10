@@ -38,7 +38,8 @@ This file is the **source of truth for what to build** (rules and decisions). **
 ## 3. Blocks (demos 01, 02, 05)
 - ☑️ Each command plus its output forms one block. The header shows the exit status, duration, cwd, start time and line count. Failed blocks get a red left edge.
 - ☑️ Block actions: copy output, copy command, re-run, fold, filter lines, plus actions added by plugins (§8).
-- ☑️ **Block selection:** ⌘↑ / ⌘↓ jump between visible blocks. With a block selected: ↑↓ move, ↩ re-runs, Space folds, ⌘C copies the output, Esc returns to the input.
+- ☑️ **Block selection:** ⌘↑ / ⌘↓ jump between visible blocks. With a block selected: ↑↓ move, ↩ re-runs, Space folds, ⌘C copies the block, Esc returns to the input.
+- ✅ **Copy a whole block** (issue #24, 2026-12-10): ⌘C on a selected block copies the command and its output together, as plain text: `$ command`, a newline, then the output (a block with no output copies just its `$ command` line; shell-startup output has no command line). Text selected in the input still wins: ⌘C copies that instead. ⌃C is never a copy: it leaves the selection and goes to the shell (clear input or interrupt). The palette has "Copy current block: command and output", "… output" and "… command", which work on the current block (the selected one, else the pinned or last one). Their `[keys]` names are `copy_block`, `copy_output` and `copy_command`, unbound by default. The header buttons are unchanged: "copy" copies the output and "copy cmd" the command.
 - ☑️ ⌘K clears all blocks in the pane.
 - ✅ **No slash commands:** the input never intercepts typed text; everything typed goes to the shell. ⌘K is the way to clear blocks, and `clear` runs in the shell as normal. (Decided 2026-11-28.)
 - ☑️ **Sticky headers:** while you scroll through a long block, its header stays pinned at the top of the pane. It shows the status, duration, cwd, the command and `line N / total`. Clicking it jumps to the start of the block.
@@ -238,7 +239,7 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 | palette | ↑↓ · ↩ · ⌫ (empty) / Esc | move · run or open the next step · back a step / close |
 | layouts | user-defined (e.g. ⌘⌥1) | open that layout |
 | blocks | ⌘↑ / ⌘↓ | select previous / next block |
-| blocks | ↑↓ · ↩ · Space · ⌘C · Esc | (block selected) move · re-run · fold · copy output · back to input |
+| blocks | ↑↓ · ↩ · Space · ⌘C · Esc | (block selected) move · re-run · fold · copy command and output (✅ issue #24) · back to input |
 | blocks | ⌘K | clear blocks |
 | blocks | ⌘. · ⇧⌘. | fold/unfold current block · auto-fold on/off for the pane |
 | search | ⌘F · ⌘G / ⇧⌘G | search pane · next / previous match |

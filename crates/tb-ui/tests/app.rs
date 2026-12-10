@@ -378,6 +378,56 @@ fn blocks_fold_select_search_filter() {
     assert!(a.focused_pane().ui.search.open);
 }
 
+#[test]
+fn cmd_c_on_a_selected_block_copies_its_command_and_output() {
+    use tb_platform::clipboard;
+    clipboard::capture_on_this_thread(); // never the real clipboard
+    let mut a = app(None, None);
+    let id = a.focused_id();
+    for cmd in ["echo first", "echo hello; echo world"] {
+        a.run_in_pane(id, cmd);
+    }
+    wait(&mut a, "two blocks", |a| finished_blocks(a) == 2 && a.focused_pane().mode == InputMode::Editing);
+
+    // ⌘↑ selects the newest block; ⌘C copies `$ command`, a newline, then the output.
+    key(&mut a, Key::Up, cmd());
+    key(&mut a, Key::Char("c".into()), cmd());
+    assert_eq!(clipboard::captured().as_deref(), Some("$ echo hello; echo world\nhello\nworld"));
+    assert!(a.toasts.iter().any(|t| t.text == "command and output copied"), "{:?}", a.toasts);
+    // ↑ moves to the older block; ⌘C copies that one.
+    key(&mut a, Key::Up, Mods::default());
+    key(&mut a, Key::Char("c".into()), cmd());
+    assert_eq!(clipboard::captured().as_deref(), Some("$ echo first\nfirst"));
+
+    // Copy output and copy command stay as actions on the current block (palette, `[keys]`).
+    assert!(a.dispatch(Action::CopyOutput));
+    assert_eq!(clipboard::captured().as_deref(), Some("first"));
+    assert!(a.dispatch(Action::CopyCommand));
+    assert_eq!(clipboard::captured().as_deref(), Some("echo first"));
+    assert!(a.dispatch(Action::CopyBlock));
+    assert_eq!(clipboard::captured().as_deref(), Some("$ echo first\nfirst"));
+
+    // ⌃C is not a copy: it leaves block selection and goes to the shell.
+    clipboard::capture_on_this_thread(); // forget the copies above
+    key(&mut a, Key::Char("c".into()), Mods { ctrl: true, ..Mods::default() });
+    assert_eq!(a.focused_pane().ui.selected, None);
+    assert_eq!(clipboard::captured(), None);
+
+    // Text selected in the input wins: ⌘C copies that text, not the block.
+    typ(&mut a, "abc");
+    key(&mut a, Key::Char("a".into()), cmd()); // select all in the input
+    a.select_block(id, -1);
+    assert!(a.focused_pane().ui.selected.is_some());
+    key(&mut a, Key::Char("c".into()), cmd());
+    assert_eq!(clipboard::captured().as_deref(), Some("abc"));
+
+    // With no block at all, the copy actions just say so.
+    a.dispatch(Action::ClearBlocks);
+    relayout(&mut a);
+    a.dispatch(Action::CopyBlock);
+    assert!(a.toasts.iter().any(|t| t.text == "no block to copy"), "{:?}", a.toasts);
+}
+
 // ---- Phase 4: widget panes ------------------------------------------------------------
 
 #[test]

@@ -31,6 +31,8 @@ pub enum PaneButton {
 pub enum BlockAction {
     FilterLines,
     Fold,
+    /// The command line and the output together (⌘C on a selected block, issue #24).
+    CopyBlock,
     CopyOutput,
     CopyCommand,
     Rerun,
