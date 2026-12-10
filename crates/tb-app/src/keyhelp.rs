@@ -30,6 +30,8 @@ const ROWS: &[(Src, &str)] = &[
     (Src::Actions(&["font_bigger", "font_smaller", "font_reset"]), "Text size: bigger · smaller · reset"),
     (Src::Actions(&["widget_cpu", "widget_memory", "widget_network"]), "Open the cpu · memory · network widget"),
     (Src::Actions(&["widget_processes", "widget_git", "widget_clock"]), "Open the processes · git · clock widget"),
+    (Src::Actions(&["widget_files"]), "Open the files widget"),
+    (Src::Fixed("↑↓ jk  ↩ →  ← ⌫  r  .  (files)"), "Files: move · open folder or file (vim) · up · refresh · dotfiles"),
     (Src::Actions(&["search"]), "Search this pane"),
     (Src::Actions(&["find_next", "find_prev"]), "Next / previous match"),
     (Src::Fixed("⌥C ⌥R ⌥L"), "In search: case · regex · only matching"),

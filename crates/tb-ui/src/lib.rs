@@ -359,6 +359,7 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             view_height: 0.0,
             collapsed: false,
             finds: Vec::new(),
+            selected: None,
         };
         if is_widget && !g.magnify.as_ref().is_some_and(|m| m.pane == id) && strips.contains(&id) {
             // Too short for its view: just the header (the slot below stays empty).
@@ -367,9 +368,10 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
             pg.body = Rect::new(pg.header.x, pg.header.y + pg.header.h, pg.header.w, 0.0);
         }
         let (content, list) = if is_widget {
-            let (hits, height, finds) = widget_hits(app, &pg, w);
+            let (hits, height, finds, selected) = widget_hits(app, &pg, w);
             pg.view_height = height;
             pg.finds = finds;
+            pg.selected = selected;
             (hits, None)
         } else {
             content_hits(app, &pg, w)
@@ -483,8 +485,10 @@ fn content_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, Opti
 }
 
 /// The clickable parts of a widget pane's view, and the view's height.
-fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32, Vec<f32>) {
-    let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0, Vec::new()) };
+#[allow(clippy::type_complexity)]
+fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32, Vec<f32>, Option<(f32, f32)>) {
+    let Some(wp) = app.widgets.get(&pg.id) else { return (Vec::new(), 0.0, Vec::new(), None) };
+    let sel = wp.selected_item();
     let t = Tones::new(app);
     // ⌘F: a bar on top, and the view highlights the matches.
     let (bar, inner) = widgetfind::split(pg.body, wp.find.is_some(), w);
@@ -497,6 +501,7 @@ fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32, 
         pointer: (-1.0, -1.0),
         find: matcher.as_ref(),
         find_cur: wp.find.as_ref().map_or(0, |f| f.current),
+        selected: sel.as_deref(),
     };
     // The plugin manager draws its list and tabs around the view.
     let mg = (wp.source == tb_app::Source::Manager).then(|| manager::geom(inner, &wp.mgr.items, w));
@@ -517,7 +522,7 @@ fn widget_hits(app: &App, pg: &PaneGeom, w: &Window) -> (Vec<(Rect, Hit)>, f32, 
     }
     // The scroll range counts the whole body, chrome included.
     let height = out.height + (pg.body.h - area.h);
-    (hits, height, out.finds)
+    (hits, height, out.finds, out.selected)
 }
 
 fn push_pane_hits(hits: &mut Vec<(Rect, Hit)>, pg: &PaneGeom) {
@@ -1005,6 +1010,7 @@ fn draw_pane_with_chrome(
         let win = Window { width: 0.0, height: 0.0, scale: s, cell, small };
         let (bar, inner) = widgetfind::split(pg.body, wp.find.is_some(), &win);
         let matcher = wp.find.as_ref().and_then(widgetfind::matcher);
+        let sel = wp.selected_item();
         let vctx = viewdraw::ViewCtx {
             t,
             cell,
@@ -1013,6 +1019,7 @@ fn draw_pane_with_chrome(
             pointer: app.pointer,
             find: matcher.as_ref(),
             find_cur: wp.find.as_ref().map_or(0, |f| f.current),
+            selected: sel.as_deref(),
         };
         let mut layers = vec![head];
         let area = if wp.source == tb_app::Source::Manager {
