@@ -17,3 +17,4 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 tb-io.workspace = true
+tb-platform.workspace = true

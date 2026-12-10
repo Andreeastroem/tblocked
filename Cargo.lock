@@ -1901,6 +1901,7 @@ dependencies = [
  "tb-config",
  "tb-io",
  "tb-layout",
+ "tb-platform",
  "tb-plugin",
  "tb-scene",
  "tb-term",

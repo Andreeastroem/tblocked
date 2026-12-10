@@ -379,10 +379,21 @@ impl App {
         let (command, output) = {
             let t = p.term();
             let Some(b) = t.session.blocks.iter().find(|b| b.id == block) else { return false };
-            let out = matches!(action, BlockAction::CopyOutput).then(|| b.out.plain_text());
+            let out = match action {
+                BlockAction::CopyOutput => Some(b.out.plain_text()),
+                BlockAction::CopyBlock => {
+                    let cmd = (b.kind == BlockKind::Command).then_some(b.command.as_str());
+                    Some(block_text(cmd, &b.out.plain_text()))
+                }
+                _ => None,
+            };
             (b.command.clone(), out)
         };
         match action {
+            BlockAction::CopyBlock => {
+                tb_platform::clipboard::set_text(&output.unwrap_or_default());
+                self.toast("command and output copied".into(), false);
+            }
             BlockAction::CopyOutput => {
                 tb_platform::clipboard::set_text(&output.unwrap_or_default());
                 self.toast("output copied".into(), false);
@@ -746,8 +757,13 @@ impl App {
                     Key::Down if !mods.cmd => Some(self.select_block(id, 1)),
                     Key::Enter if !mods.cmd && !mods.shift => Some(self.block_action(id, sel, BlockAction::Rerun)),
                     Key::Space if !mods.cmd && !mods.ctrl => Some(self.block_action(id, sel, BlockAction::Fold)),
-                    Key::Char(c) if mods.cmd && c.eq_ignore_ascii_case("c") => {
-                        Some(self.block_action(id, sel, BlockAction::CopyOutput))
+                    // ⌘C copies the whole block, command and output (issue #24), unless
+                    // text is selected in the input: then that text, as always.
+                    Key::Char(c) if mods.cmd && !mods.shift && !mods.ctrl && c.eq_ignore_ascii_case("c") => {
+                        if p.editor.selected_text().is_some() {
+                            return None;
+                        }
+                        Some(self.block_action(id, sel, BlockAction::CopyBlock))
                     }
                     _ if mods.cmd => None,
                     // Anything else returns to the input (and is typed there).
@@ -1035,9 +1051,33 @@ pub fn editor_command(editor: &str, path: &Path, line: u32, col: Option<u32>) ->
     }
 }
 
+/// A block as plain text for the clipboard: `$ command`, a newline, then the output
+/// (FEATURES §3, issue #24). A block without a command (shell startup output) is just its
+/// output; a command without output is just its line.
+pub(crate) fn block_text(command: Option<&str>, output: &str) -> String {
+    let mut s = String::new();
+    if let Some(c) = command.map(str::trim_end).filter(|c| !c.is_empty()) {
+        s.push_str("$ ");
+        s.push_str(c);
+        if !output.is_empty() {
+            s.push('\n');
+        }
+    }
+    s.push_str(output);
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_copies_as_its_command_line_then_its_output() {
+        assert_eq!(block_text(Some("echo hi; echo there"), "hi\nthere"), "$ echo hi; echo there\nhi\nthere");
+        assert_eq!(block_text(Some("true"), ""), "$ true");
+        assert_eq!(block_text(None, "zshrc: oops"), "zshrc: oops");
+        assert_eq!(block_text(Some("ls \n"), "a"), "$ ls\na");
+    }
 
     #[test]
     fn locations_and_editor_commands() {

@@ -668,6 +668,9 @@ impl App {
                 | Action::FilterLines
                 | Action::SelectPrevBlock
                 | Action::SelectNextBlock
+                | Action::CopyBlock
+                | Action::CopyOutput
+                | Action::CopyCommand
                 | Action::ToggleInput
                 | Action::BlockPlugin(_)
         );
@@ -867,6 +870,19 @@ impl App {
                     return false;
                 }
                 return self.select_block(id, if action == Action::SelectPrevBlock { -1 } else { 1 });
+            }
+            Action::CopyBlock | Action::CopyOutput | Action::CopyCommand => {
+                let id = self.focused_id();
+                let block = self.panes.get(&id).and_then(|p| p.ui.current_block(&p.term().session));
+                let what = match action {
+                    Action::CopyBlock => BlockAction::CopyBlock,
+                    Action::CopyOutput => BlockAction::CopyOutput,
+                    _ => BlockAction::CopyCommand,
+                };
+                match block {
+                    Some(b) => return self.block_action(id, b, what),
+                    None => self.toast("no block to copy".into(), false),
+                }
             }
             Action::Quit => self.quit = true,
         }
