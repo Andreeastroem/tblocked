@@ -817,7 +817,8 @@ fn draw_pane_drag(app: &App, g: &Geometry, dv: &tb_app::DragView, t: &Tones, sma
     let line = (2.0 * s).round().max(1.0);
     let r = t.k.radius * s;
     if let Some(pg) = g.pane(dv.pane) {
-        l.quads.push(Quad::rounded(pg.rect, Rgba::new(0.0, 0.0, 0.0, 0.35), r));
+        let pr = if app.focused_id() == dv.pane { t.k.active_radius * s } else { r };
+        l.quads.push(Quad::rounded(pg.rect, Rgba::new(0.0, 0.0, 0.0, 0.35), pr));
     }
     let landing = |l: &mut Layer, rect: Rect, color: Rgba| {
         l.quads.push(Quad::rounded(rect, color.with_alpha(0.16), r));
@@ -898,9 +899,11 @@ fn draw_pane_with_chrome(
     }
     let line = (1.0 * s).round().max(1.0);
     let mut head = Layer::default();
+    // The focused pane's border colour and corner radius are theme values (issue #25).
+    let radius = if focused { t.k.active_radius } else { t.k.radius };
     let mut panel =
-        Panel::new(pg.rect, t.k.radius * s, t.k.tint, if magnified { t.k.opacity.max(0.9) } else { t.k.opacity });
-    panel.border = if focused { t.accent.with_alpha(0.6) } else { t.line };
+        Panel::new(pg.rect, radius * s, t.k.tint, if magnified { t.k.opacity.max(0.9) } else { t.k.opacity });
+    panel.border = if focused { t.k.active_border } else { t.k.pane_border };
     panel.border_width = line;
     panel.backdrop = magnified;
     head.panels.push(panel);
