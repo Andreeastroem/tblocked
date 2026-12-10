@@ -998,6 +998,117 @@ fn panes_swap_with_their_neighbour_and_keep_focus() {
     assert!(!a.dispatch(Action::SwapPane(tb_layout::Direction::Left)), "nothing further left");
 }
 
+// ---- Files widget (issue #16) ----------------------------------------------------------
+
+fn files_item(a: &App, w: u64, name: &str) -> tb_scene::Rect {
+    let f = a.widgets[&w].files.as_ref().unwrap();
+    let i = f.listing.entries.iter().position(|e| e.name == name).unwrap_or_else(|| panic!("no entry {name}"));
+    let id = tb_widgets::files::item_id(f.generation, i);
+    find(a, |h| matches!(h, Hit::Widget(p, t) if *p == w && *t == id))
+}
+
+fn double_click(a: &mut App, r: tb_scene::Rect) {
+    let (x, y) = center(r);
+    a.pointer_moved((x, y), Mods::default());
+    a.pointer_down(MouseButton::Left, Mods::default());
+    a.pointer_up(MouseButton::Left, Mods::default());
+    relayout(a);
+    a.pointer_down(MouseButton::Left, Mods::default());
+    a.pointer_up(MouseButton::Left, Mods::default());
+    relayout(a);
+}
+
+#[test]
+fn the_files_widget_lists_folders_and_opens_files_in_one_vim() {
+    let dir = tmp("files").canonicalize().unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::write(work.join("a.txt"), "a").unwrap();
+    std::fs::write(work.join("b b.txt"), "b").unwrap();
+    std::fs::write(work.join("sub/inner.rs"), "").unwrap();
+    // A stand-in for vim: logs its arguments, then everything typed to it.
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("vim.log");
+    let vim = bin.join("vim");
+    std::fs::write(
+        &vim,
+        format!("#!/bin/sh\nprintf 'args:%s\\n' \"$*\" >> '{0}'\nstty raw -echo\nexec cat >> '{0}'\n", log.display()),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&vim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let config = dir.join("config.toml");
+    std::fs::write(&config, format!("[general]\neditor = \"{}\"\n", vim.display())).unwrap();
+
+    let mut a = app(Some(&config), None);
+    wait(&mut a, "prompt", |a| a.terminal_pane().is_some_and(|p| p.idle_at_prompt()));
+    let term = a.focused_id();
+    typ(&mut a, &format!("cd '{}'", work.display()));
+    key(&mut a, Key::Enter, Mods::default());
+    wait(&mut a, "cd", |a| {
+        a.panes[&term].cwd.as_deref().and_then(|c| c.canonicalize().ok()).as_deref() == Some(work.as_path())
+    });
+    wait(&mut a, "prompt after cd", |a| a.panes[&term].idle_at_prompt());
+
+    // It opens in the terminal's folder: `..`, folders, then files.
+    a.dispatch(Action::Widget(tb_widgets::Kind::Files));
+    relayout(&mut a);
+    let w = a.focused_id();
+    let names: Vec<String> =
+        a.widgets[&w].files.as_ref().unwrap().listing.entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, ["..", "sub", "a.txt", "b b.txt"]);
+    // Nothing on a timer: once due timers ran, nothing is due right away.
+    a.on_timer(Instant::now());
+    assert!(a.next_deadline().is_none_or(|t| t > Instant::now()), "the files widget needs no timer");
+
+    // A click on a folder goes in; ⌫ comes back with the folder selected.
+    let (x, y) = center(files_item(&a, w, "sub"));
+    click(&mut a, x, y);
+    assert!(a.widgets[&w].files.as_ref().unwrap().listing.dir.ends_with("sub"));
+    std::thread::sleep(Duration::from_millis(450)); // not the second half of a double-click
+    key(&mut a, Key::Backspace, Mods::default());
+    let f = a.widgets[&w].files.as_ref().unwrap();
+    assert_eq!(f.listing.dir, work);
+    assert_eq!(f.listing.entries[f.selected].name, "sub");
+    // ↓ moves the selection.
+    key(&mut a, Key::Down, Mods::default());
+    let f = a.widgets[&w].files.as_ref().unwrap();
+    assert_eq!(f.listing.entries[f.selected].name, "a.txt");
+
+    // Double-click a file: a new terminal next to the widget runs the editor on it.
+    let panes_before = a.panes.len();
+    let r = files_item(&a, w, "a.txt");
+    double_click(&mut a, r);
+    assert_eq!(a.panes.len(), panes_before + 1);
+    let vim_pane = a.focused_id();
+    assert!(a.panes.contains_key(&vim_pane) && a.tab().tree.contains(vim_pane));
+    wait(&mut a, "vim started", |_| std::fs::read_to_string(&log).is_ok_and(|s| s.contains("args:a.txt")));
+    wait(&mut a, "vim running", |a| a.panes[&vim_pane].mode == InputMode::Running);
+
+    // Another file: the same vim saves and edits it (no second pane).
+    std::thread::sleep(Duration::from_millis(450));
+    let r = files_item(&a, w, "b b.txt");
+    double_click(&mut a, r);
+    assert_eq!(a.panes.len(), panes_before + 1);
+    assert_eq!(a.focused_id(), vim_pane);
+    let want = format!("\x1c\x0e:update | edit {}/b\\ b.txt\r", work.display());
+    wait(&mut a, "switch keys", |_| std::fs::read_to_string(&log).is_ok_and(|s| s.contains(&want)));
+
+    // The connected pane closed: the next file gets a new one.
+    a.close_pane(vim_pane);
+    relayout(&mut a);
+    std::thread::sleep(Duration::from_millis(450));
+    let r = files_item(&a, w, "a.txt");
+    double_click(&mut a, r);
+    assert_eq!(a.panes.len(), panes_before + 1);
+    assert_ne!(a.focused_id(), vim_pane);
+    assert!(a.panes.contains_key(&a.focused_id()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Press a pane's header, move to `to` (relayout so the drag is drawn), release.
 fn drag_header(a: &mut App, pane: tb_layout::PaneId, to: (f32, f32), release: bool) {
     let h = a.geometry.pane(pane).unwrap().header;

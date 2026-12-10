@@ -19,6 +19,8 @@ pub(crate) struct ViewCtx<'a> {
     /// ⌘F: highlight matches in text runs, and the current one more strongly.
     pub find: Option<&'a tb_term::search::Matcher>,
     pub find_cur: usize,
+    /// The list item with this id is highlighted (the files widget's selection).
+    pub selected: Option<&'a str>,
 }
 
 pub(crate) struct ViewOut {
@@ -30,6 +32,8 @@ pub(crate) struct ViewOut {
     pub height: f32,
     /// With ⌘F: the start of each text run containing a match, as an offset into the view.
     pub finds: Vec<f32>,
+    /// Where the highlighted list item is: offset into the view and height.
+    pub selected: Option<(f32, f32)>,
 }
 
 pub(crate) fn tone_color(t: &Tones, tone: Option<Tone>) -> Rgba {
@@ -55,10 +59,11 @@ pub(crate) fn draw(node: &ViewNode, area: Rect, scroll: f32, c: &ViewCtx) -> Vie
         lh: (c.small.height * 1.3).round(),
         line: (1.0 * c.scale).round().max(1.0),
         finds: Vec::new(),
+        selected: None,
         origin: area.y - scroll,
     };
     let h = d.node(node, area.x, area.y - scroll, area.w);
-    ViewOut { layers: vec![d.layer, d.tip], hits: d.hits, height: h, finds: d.finds }
+    ViewOut { layers: vec![d.layer, d.tip], hits: d.hits, height: h, finds: d.finds, selected: d.selected }
 }
 
 struct Drawer<'a> {
@@ -70,6 +75,7 @@ struct Drawer<'a> {
     lh: f32,
     line: f32,
     finds: Vec<f32>,
+    selected: Option<(f32, f32)>,
     /// The y of the top of the view's content (the area's top minus the scroll).
     origin: f32,
 }
@@ -489,7 +495,11 @@ impl Drawer<'_> {
             let h = if it.subtitle.is_some() { lh * 2.0 } else { lh } + 4.0 * s;
             let r = Rect::new(x, cy, w, h);
             let hot = it.id.is_some() && contains(r, self.c.pointer);
-            if hot {
+            let sel = it.id.is_some() && it.id.as_deref() == self.c.selected;
+            if sel {
+                self.selected = Some((cy - self.origin, h));
+                self.quad(r, t.accent.with_alpha(if hot { 0.3 } else { 0.22 }), 4.0 * s);
+            } else if hot {
                 self.quad(r, t.hover, 4.0 * s);
             }
             let bw = it.badge.as_deref().map(|b| (cols(b) + 2.0) * self.sw()).unwrap_or(0.0);
@@ -576,6 +586,7 @@ mod tests {
             pointer,
             find: None,
             find_cur: 0,
+            selected: None,
         }
     }
 
