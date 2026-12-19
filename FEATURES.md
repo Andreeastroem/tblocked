@@ -86,6 +86,7 @@ This file is the **source of truth for what to build** (rules and decisions). **
 ## 6. Widgets (demos 02, 03)
 - ✅ Widgets are panes.
 - ☑️ Built-in widgets: CPU (sparkline + per-core bars), memory, network (down/up), processes, git (follows the last-focused terminal's cwd), clock.
+- ✅ Built-in **files** widget (issue #16): a directory listing; double-click a file to open it in vim in a connected terminal pane (§21).
 - ✅ **Graphs show values on hover:** a dashed crosshair, a dot on each series, and a tooltip with the time ("12s ago", or an x label the plugin provides) plus each series' value and unit. Bars and per-core columns also show their value on hover. This applies to built-in and plugin graphs alike.
 
 ## 7. Themes & config (demos 02, 03)
@@ -235,6 +236,7 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 | panes | ⌃⇧ ← → ↑ ↓ · ⌃⇧1…9 | focus the pane in that direction · focus pane N |
 | panes | ⌘⇧↩ · ⌘M | magnify / restore |
 | app | ⌘⇧P · ⌘, | command palette · theme/settings |
+| widgets | ⌘⌥E 🟡 | files widget (§21; the other rail widgets are ⌘⌥C M N P G O, §17.12) |
 | palette | ↑↓ · ↩ · ⌫ (empty) / Esc | move · run or open the next step · back a step / close |
 | layouts | user-defined (e.g. ⌘⌥1) | open that layout |
 | blocks | ⌘↑ / ⌘↓ | select previous / next block |
@@ -407,3 +409,23 @@ All items ☑️ accepted 2026-11-28 (items 1–3 and 5–10 in the first round;
 ## 19. Choices from GitHub issues (branch `issue-18`, 2026-12-02)
 
 1. 🟡 **Completion before history** (issue #18): Tab always completes first (paths, commands, then zsh's answer for arguments), so `cd ~/code` + Tab lists the folders there, not the last `cd` from history. The history ghost still shows dimmed and → still accepts it, but Tab never does, not even when completion finds nothing: a history path recorded in another folder (`cd code/programs/tblocked` typed in `~/Public`) doesn't exist from here. A folder zsh lists without its slash (`code`) counts as the same candidate as ours (`code/`), so it doesn't open a menu of one folder twice.
+
+## 21. Files widget (issue #16, branch `feat/files-widget`, 2026-12-10)
+(§20 is used by inline images on the `inline-images` branch.)
+
+What you asked for:
+1. ✅ **A built-in files pane** (like Wave's directory view) that lists files: rail button `files`, palette "Open widget… → Files", action `widget_files` (and `widget_tab_files`). It starts in the focused terminal's directory (the terminal focused last when a widget has focus), else home.
+2. ✅ **Double-click a file to open it in vim in a connected terminal pane.** The first time, a new terminal pane splits off the files pane and runs `vim <file>` there (the `general.editor` setting, default `vim`); the files pane remembers that pane.
+3. ✅ **Opening another file saves the current one and opens the new one.** While the vim it started is still running in the connected pane, tblocked types `⌃\ ⌃N :update | edit <file> ↩` into it: ⌃\ ⌃N reaches Normal mode from any mode, `:update` writes the buffer if it changed, then `:edit` opens the new file in the same vim. If the write fails (read-only file, buffer without a name), vim shows the error and stays on the current file, so unsaved work is never dropped. The path is escaped for vim's command line the way `fnameescape()` does it (spaces, `%`, `#`, `|`, quotes …); names with control characters (e.g. a newline) are refused with a toast.
+
+Choices I made (🟡, for you to decide):
+4. 🟡 **Same vim, not quit and restart.** Switching files stays in the running vim (`:update | edit`) instead of `:wq` + a new `vim` command. The result on screen is the same and it's faster, keeps vim's undo history and registers, and can't leave a half-started second vim queued if the write fails. The pane's block keeps the first command (`vim a.txt`) as its title.
+5. 🟡 **When the connected pane isn't running that vim:** at a prompt (you quit vim), `vim <file>` runs there again; busy with another command, it is left alone and a new connected pane is split off; closed, a new one is made. If its vim is still starting, the click shows "still starting" and does nothing.
+6. 🟡 **Clicks:** a single click on a folder (or `..`) goes into it; a single click on a file selects it, a double-click (or ↩) opens it. A second click within the double-click time after entering a folder is ignored, so double-clicking a folder Finder-style goes in one level, not two.
+7. 🟡 **Focus after opening** moves to the vim pane (you opened the file to edit it); click the files pane, or use ⌃⇧ arrows, to go back. With the connected pane in another tab, that tab becomes active.
+8. 🟡 **Placement:** the new vim pane splits the files pane along its longer side (the usual rule for new panes), so a tall files pane gets vim below it.
+9. 🟡 **Keys in the files pane:** ↑↓ (or j k) move, PgUp/PgDn a page, Home/End first/last, ↩ opens (folder or file), → enters a folder, ← or ⌫ goes up (the folder you came from is selected), `r` reads the folder again, `.` shows or hides dotfiles. ⌘F searches the list like any widget. Default key **⌘⌥E** opens the widget (⌥⌘F is taken by filter lines).
+10. 🟡 **Layout:** the folder path (accent), then buttons `↻ refresh`, `› terminal dir` (jump to the last terminal's current directory) and `show dotfiles`, then `↰ ..`, folders as `▸ name/`, then files. Folders first, then by name ignoring case. Dotfiles hidden by default, with a "N dotfiles hidden (press . to show)" line. The selection is an accent-tinted row that the pane scrolls to when keys move it.
+11. 🟡 **It doesn't follow the terminal's `cd`.** It stays where you browse to (like Wave); `› terminal dir` jumps to the terminal's directory. The folder is saved in the session (`cwd` on the widget leaf), and a layout's files leaf can set `cwd` too.
+12. 🟡 **Cost:** no timer, no file watcher. The folder is read (one `read_dir`, at most 5,000 entries; a bigger folder says "showing the first 5000 entries") when the pane opens, when you navigate or refresh, and when the pane regains focus, so new files show up when you come back to it. Idle CPU: zero. Memory: the listing (about 100 bytes per entry, ≤ ~0.5 MB for a capped folder) plus its view. The read runs on the UI thread: instant for local folders, but a stalled network mount would block the UI while it reads (a short-lived thread like the git widget's would avoid that; not done).
+13. 🟡 **Editors other than vim** (`general.editor = "hx"` …) open the first file the same way, but can't be switched in place: a toast asks you to quit the editor first.

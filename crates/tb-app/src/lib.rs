@@ -8,6 +8,7 @@ pub mod actions;
 pub mod blocks;
 pub mod chips;
 pub mod field;
+pub mod files;
 pub mod geom;
 pub mod input;
 pub mod invoke;
@@ -69,7 +70,7 @@ pub const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 pub const BLINK_STOP_AFTER: Duration = Duration::from_secs(30);
 /// Magnify animation (FEATURES §2: ~340 ms, ease-out).
 pub const MAGNIFY_DURATION: Duration = Duration::from_millis(340);
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const CONFIG_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Theme edits are written this long after the last change (a slider drag writes once).
 const THEME_WRITE_DELAY: Duration = Duration::from_millis(400);
@@ -429,7 +430,10 @@ impl App {
                     leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name),
                     leaf.plugin.as_deref(),
                 ) {
-                    ("widget", Some(k), _) => return self.make_widget(Source::Builtin(k)),
+                    ("widget", Some(k), _) => {
+                        let dir = leaf.cwd.as_deref().map(|c| session::expand(c, &self.home));
+                        return self.make_widget_in(Source::Builtin(k), dir);
+                    }
                     ("plugin", _, Some(n)) => return self.make_widget(Source::Plugin(n.to_string())),
                     ("manager", ..) => return self.make_widget(Source::Manager),
                     _ => {}
@@ -881,9 +885,13 @@ impl App {
     fn focus(&mut self, pane: PaneId) {
         let t = &mut self.tabs[self.active];
         if t.tree.contains(pane) {
-            t.focused = pane;
+            let was = std::mem::replace(&mut t.focused, pane);
             if self.panes.contains_key(&pane) {
                 self.last_terminal = pane;
+            }
+            // A files widget reads its folder again when it regains focus.
+            if was != pane && self.is_files(pane) {
+                self.files_focused(pane);
             }
         }
     }
@@ -1476,6 +1484,9 @@ impl App {
             }
             Hit::Widget(p, target) => {
                 self.focus(p);
+                if target.starts_with("__files:") {
+                    return self.files_click(p, &target, double) || true;
+                }
                 self.widget_click(p, &target) || true
             }
             // Handled by `block_hit`.
@@ -1652,6 +1663,8 @@ impl App {
                                 Source::Builtin(k) => LeafSpec {
                                     kind: "widget".into(),
                                     widget: Some(k.name().into()),
+                                    // The files widget's folder.
+                                    cwd: w.files.as_ref().map(|f| session::contract(&f.listing.dir, &home)),
                                     ..Default::default()
                                 },
                                 Source::Plugin(n) => {

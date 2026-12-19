@@ -171,6 +171,9 @@ pub struct PaneGeom {
     /// Widget panes with ⌘F open: where each text run containing a match starts, as an
     /// offset into the view (px).
     pub finds: Vec<f32>,
+    /// Widget panes: the highlighted list item (the files widget's selection), as an offset
+    /// into the view and its height (px).
+    pub selected: Option<(f32, f32)>,
 }
 
 /// The block list of a pane as laid out: its scroll range and what is pinned.

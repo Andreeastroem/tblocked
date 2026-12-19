@@ -319,6 +319,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("cmd+alt+p", "widget_processes"),
     ("cmd+alt+g", "widget_git"),
     ("cmd+alt+o", "widget_clock"),
+    ("cmd+alt+e", "widget_files"),
     ("cmd+alt+r", "rename_tab"),
     ("cmd+shift+p", "palette"),
     ("cmd+/", "keys"),

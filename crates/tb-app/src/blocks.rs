@@ -69,7 +69,7 @@ pub fn parse_location(text: &str) -> Option<(&str, u32, Option<u32>)> {
 }
 
 /// Single-quote for zsh.
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

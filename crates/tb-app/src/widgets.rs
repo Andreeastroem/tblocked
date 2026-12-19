@@ -64,6 +64,8 @@ pub struct WidgetPane {
     pub sort: Option<crate::tablesort::Sort>,
     /// The plugin manager's state (unused by other panes).
     pub mgr: crate::manager::MgrState,
+    /// The files widget's listing and connected pane (files panes only).
+    pub files: Option<crate::files::FilesState>,
     /// Keep the view scrolled to its end as it grows (the protocol log).
     pub follow: bool,
     order: Vec<String>,
@@ -97,6 +99,7 @@ impl WidgetPane {
             sort: None,
             find: None,
             mgr: Default::default(),
+            files: None,
             follow: false,
             order: Vec::new(),
             ranked_at: None,
@@ -113,6 +116,16 @@ impl WidgetPane {
             sent_cwd: None,
             stamp: None,
         }
+    }
+
+    /// The id of the highlighted list item (the files widget's selection).
+    pub fn selected_item(&self) -> Option<String> {
+        self.files.as_ref().map(|f| f.selected_id())
+    }
+
+    /// Keep the highlighted item in view at the next layout (then forget it).
+    pub fn take_reveal(&mut self) -> bool {
+        self.files.as_mut().is_some_and(|f| std::mem::take(&mut f.reveal))
     }
 
     pub fn name(&self) -> &str {
@@ -340,7 +353,7 @@ impl App {
     pub(crate) fn add_widget(&mut self, source: Source, target: PaneId, dir: Dir) {
         let id = self.next_id;
         self.next_id += 1;
-        self.widgets.insert(id, WidgetPane::new(source));
+        self.widgets.insert(id, self.new_widget_pane(source, None));
         let t = &mut self.tabs[self.active];
         t.magnify = None;
         t.tree.split(target, id, dir);
@@ -350,10 +363,27 @@ impl App {
 
     /// A widget pane for session restore and layouts (not in any tree yet).
     pub(crate) fn make_widget(&mut self, source: Source) -> PaneId {
+        self.make_widget_in(source, None)
+    }
+
+    /// Same, with a folder for a files widget (session restore, layouts).
+    pub(crate) fn make_widget_in(&mut self, source: Source, dir: Option<std::path::PathBuf>) -> PaneId {
         let id = self.next_id;
         self.next_id += 1;
-        self.widgets.insert(id, WidgetPane::new(source));
+        let w = self.new_widget_pane(source, dir);
+        self.widgets.insert(id, w);
         id
+    }
+
+    fn new_widget_pane(&self, source: Source, dir: Option<std::path::PathBuf>) -> WidgetPane {
+        let files = source == Source::Builtin(Kind::Files);
+        let mut w = WidgetPane::new(source);
+        if files {
+            let f = self.new_files_state(dir);
+            w.set_view(f.view(), Instant::now());
+            w.files = Some(f);
+        }
+        w
     }
 
     pub fn widget_scroll(&mut self, id: PaneId, delta_px: f32) -> bool {
@@ -373,6 +403,17 @@ impl App {
             let Some(w) = self.widgets.get_mut(&pg.id) else { continue };
             w.max_scroll = (pg.view_height - pg.body.h).max(0.0);
             w.scroll = if w.follow { w.max_scroll } else { w.scroll.clamp(0.0, w.max_scroll) };
+            // The files widget: keep the selection in view after a key moved it.
+            if w.take_reveal()
+                && let Some((top, h)) = pg.selected
+            {
+                if top < w.scroll {
+                    w.scroll = top;
+                } else if top + h > w.scroll + pg.body.h {
+                    w.scroll = top + h - pg.body.h;
+                }
+                w.scroll = w.scroll.clamp(0.0, w.max_scroll);
+            }
             if let Some(f) = &mut w.find
                 && f.jump
             {
@@ -437,7 +478,7 @@ impl App {
         for (id, w) in &self.widgets {
             let visible = self.is_visible(*id);
             match &w.source {
-                Source::Builtin(k) if visible => min(self.kind_due.get(k).copied().unwrap_or(now)),
+                Source::Builtin(k) if visible && k.sampled() => min(self.kind_due.get(k).copied().unwrap_or(now)),
                 Source::Plugin(_) => {
                     if let Some(t) = w.restart_at
                         && visible
@@ -479,6 +520,7 @@ impl App {
             .iter()
             .filter(|(id, _)| self.is_visible(**id))
             .filter_map(|(_, w)| if let Source::Builtin(k) = w.source { Some(k) } else { None })
+            .filter(|k| k.sampled())
             .collect();
         kinds.sort_by_key(|k| k.name());
         kinds.dedup();
@@ -827,6 +869,9 @@ impl App {
         use crate::Key;
         if mods.cmd {
             return false;
+        }
+        if let Some(r) = self.files_key(id, key, mods) {
+            return r;
         }
         let line = self.geometry.small.map_or(20.0, |s| s.height);
         match key {

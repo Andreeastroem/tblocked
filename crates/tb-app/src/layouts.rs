@@ -174,7 +174,11 @@ impl App {
     fn layout_leaf(&mut self, leaf: &LeafSpec, base: &Path, warnings: &mut Vec<String>) -> PaneId {
         match leaf.kind.as_str() {
             "widget" => match leaf.widget.as_deref().and_then(tb_widgets::Kind::from_name) {
-                Some(k) => return self.make_widget(Source::Builtin(k)),
+                Some(k) => {
+                    // A files widget starts in its `cwd` (relative to the layout's), if given.
+                    let dir = leaf.cwd.as_deref().map(|c| base.join(session::expand(c, &self.home)));
+                    return self.make_widget_in(Source::Builtin(k), dir);
+                }
                 None => warnings.push(format!(
                     "unknown widget \"{}\" (a terminal opens instead)",
                     leaf.widget.as_deref().unwrap_or("")

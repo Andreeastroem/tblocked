@@ -7,6 +7,8 @@
 //! refreshes only what it shows (`sysinfo` with minimal refresh kinds). Samples live in
 //! ring buffers of 120 points.
 
+pub mod files;
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Command;
@@ -28,9 +30,13 @@ pub enum Kind {
     Processes,
     Git,
     Clock,
+    /// A directory listing that opens files in vim (FEATURES §21). Not sampled: it reads its
+    /// directory only when it opens, navigates, refreshes or regains focus.
+    Files,
 }
 
-pub const ALL: [Kind; 6] = [Kind::Cpu, Kind::Memory, Kind::Network, Kind::Processes, Kind::Git, Kind::Clock];
+pub const ALL: [Kind; 7] =
+    [Kind::Cpu, Kind::Memory, Kind::Network, Kind::Processes, Kind::Git, Kind::Clock, Kind::Files];
 
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -41,6 +47,7 @@ impl Kind {
             Kind::Processes => "processes",
             Kind::Git => "git",
             Kind::Clock => "clock",
+            Kind::Files => "files",
         }
     }
     pub fn from_name(s: &str) -> Option<Kind> {
@@ -54,6 +61,7 @@ impl Kind {
             Kind::Processes => "Processes",
             Kind::Git => "Git",
             Kind::Clock => "Clock",
+            Kind::Files => "Files",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -64,11 +72,18 @@ impl Kind {
             Kind::Processes => "☰",
             Kind::Git => "⎇",
             Kind::Clock => "◷",
+            Kind::Files => "◫",
         }
+    }
+    /// Whether the app samples this kind on a timer (all but files).
+    pub fn sampled(self) -> bool {
+        self != Kind::Files
     }
     /// How often the app should call `sample` while the widget is visible.
     pub fn interval(self) -> Duration {
         match self {
+            // Never sampled (see `sampled`).
+            Kind::Files => Duration::from_secs(3600),
             Kind::Cpu | Kind::Memory | Kind::Network | Kind::Clock => Duration::from_secs(1),
             // ⚠ the costly one: a process table refresh.
             Kind::Processes => Duration::from_secs(2),
@@ -249,7 +264,7 @@ impl Collector {
                 self.proc_samples = self.proc_samples.saturating_add(1);
             }
             Kind::Clock => self.now = clock_now(),
-            Kind::Git => {}
+            Kind::Git | Kind::Files => {}
         }
     }
 
@@ -261,6 +276,8 @@ impl Collector {
             Kind::Processes => self.processes_view(),
             Kind::Git => git_view(self.git.as_ref()),
             Kind::Clock => clock_view(&self.now),
+            // The app builds the files view from the pane's own listing.
+            Kind::Files => ViewNode::Text { value: "…".into(), tone: Some(Tone::Dim), size: None },
         }
     }
 

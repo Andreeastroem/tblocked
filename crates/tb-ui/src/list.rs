@@ -140,6 +140,7 @@ fn result_rows(view: &tb_plugin::ViewNode, c: &ListCtx, cols: u16) -> f32 {
         pointer: (-1.0, -1.0),
         find: None,
         find_cur: 0,
+        selected: None,
     };
     let area = Rect::new(0.0, 0.0, cols.saturating_sub(NUM_CELLS) as f32 * c.cell.width, 1.0e6);
     let h = crate::viewdraw::draw(view, area, 0.0, &ctx).height;
@@ -1025,6 +1026,7 @@ pub(crate) fn draw(
             pointer: (-1.0, -1.0),
             find: None,
             find_cur: 0,
+            selected: None,
         };
         let out = crate::viewdraw::draw(view, *area, 0.0, &ctx);
         layers.push(out.layers.into_iter().next().unwrap_or_default());
