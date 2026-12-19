@@ -121,6 +121,8 @@ pub(crate) fn controls(r: Rect, w: &Window, collapsed: [bool; 4]) -> Vec<Control
     if !collapsed[2] {
         swatch_row(&mut out, y, "tint", &[ColorField::Tint]);
         y += row;
+        swatch_row(&mut out, y, "borders", &[ColorField::Border, ColorField::ActiveBorder]);
+        y += row;
         for f in SliderField::ALL_PANE {
             slider(&mut out, y, f);
             y += row;

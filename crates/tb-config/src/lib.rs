@@ -157,6 +157,10 @@ const KNOWN: &[&str] = &[
     "theme.pane.blur",
     "theme.pane.border",
     "theme.pane.radius",
+    "theme.pane.border_color",
+    "theme.pane.active_border_color",
+    "theme.pane.active_border_opacity",
+    "theme.pane.active_radius",
     "keys.*",
     "layouts.*",
 ];
@@ -362,6 +366,20 @@ pub fn with_theme(text: &str, theme: &ThemeConfig) -> Result<String, String> {
     set(pane, "blur", (t.pane.blur.round() as i64).into());
     set(pane, "border", round(t.pane.border).into());
     set(pane, "radius", (t.pane.radius.round() as i64).into());
+    // Unset colours and radius follow the ink, accent and `radius`: leave them out then.
+    match t.pane.border_color {
+        Some(c) => set(pane, "border_color", c.to_string().into()),
+        None => drop(pane.remove("border_color")),
+    }
+    match t.pane.active_border_color {
+        Some(c) => set(pane, "active_border_color", c.to_string().into()),
+        None => drop(pane.remove("active_border_color")),
+    }
+    set(pane, "active_border_opacity", round(t.pane.active_border_opacity).into());
+    match t.pane.active_radius {
+        Some(r) => set(pane, "active_radius", (r.round() as i64).into()),
+        None => drop(pane.remove("active_radius")),
+    }
     Ok(doc.to_string())
 }
 
@@ -448,5 +466,34 @@ radius = 10
         // Writing into an empty file works too.
         let (c, _) = Config::parse(&with_theme("", &aurora).unwrap()).unwrap();
         assert_eq!(c.theme, aurora);
+    }
+
+    #[test]
+    fn pane_border_keys_parse_and_round_trip() {
+        let text = r##"
+[theme.pane]
+tint = "#141824"
+opacity = 0.55
+blur = 18
+border = 0.10
+radius = 10
+border_color = "#336699"
+active_border_color = "#ff8800"
+active_border_opacity = 0.9
+active_radius = 4
+"##;
+        let (c, w) = Config::parse(text).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        let p = &c.theme.pane;
+        assert_eq!(p.border_color, Color::parse("#336699"));
+        assert_eq!(p.active_border_color, Color::parse("#ff8800"));
+        assert_eq!(p.active_border_opacity, 0.9);
+        assert_eq!(p.active_radius, Some(4.0));
+        let out = with_theme("", &c.theme).unwrap();
+        assert_eq!(Config::parse(&out).unwrap().0.theme, c.theme);
+        // Going back to a preset removes the keys that would override it.
+        let (back, _) = Config::parse(&with_theme(&out, &preset("aurora").unwrap()).unwrap()).unwrap();
+        assert_eq!(back.theme, preset("aurora").unwrap());
+        assert!(!with_theme(&out, &preset("aurora").unwrap()).unwrap().contains("active_border_color"));
     }
 }

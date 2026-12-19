@@ -11,6 +11,10 @@ pub enum ColorField {
     Fg,
     Accent,
     Accent2,
+    /// Border of the unfocused panes (unset: white or black, by the tint).
+    Border,
+    /// Border of the focused pane (unset: the accent).
+    ActiveBorder,
 }
 
 impl ColorField {
@@ -21,6 +25,10 @@ impl ColorField {
             ColorField::Fg => t.foreground,
             ColorField::Accent => t.accent,
             ColorField::Accent2 => t.accent_secondary,
+            ColorField::Border => {
+                t.pane.border_color.unwrap_or(if t.pane.tint.luma() > 0.5 { Color([0; 3]) } else { Color([0xff; 3]) })
+            }
+            ColorField::ActiveBorder => t.pane.active_border_color.unwrap_or(t.accent),
         }
     }
 
@@ -31,6 +39,8 @@ impl ColorField {
             ColorField::Fg => t.foreground = c,
             ColorField::Accent => t.accent = c,
             ColorField::Accent2 => t.accent_secondary = c,
+            ColorField::Border => t.pane.border_color = Some(c),
+            ColorField::ActiveBorder => t.pane.active_border_color = Some(c),
         }
     }
 }
@@ -44,6 +54,10 @@ pub enum SliderField {
     Blur,
     Border,
     Radius,
+    /// Strength of the focused pane's border.
+    ActiveBorder,
+    /// Corner radius of the focused pane.
+    ActiveRadius,
     Ghost,
     /// Rail labels and header buttons.
     Chrome,
@@ -54,8 +68,14 @@ pub enum SliderField {
 }
 
 impl SliderField {
-    pub const ALL_PANE: [SliderField; 4] =
-        [SliderField::Opacity, SliderField::Blur, SliderField::Border, SliderField::Radius];
+    pub const ALL_PANE: [SliderField; 6] = [
+        SliderField::Opacity,
+        SliderField::Blur,
+        SliderField::Border,
+        SliderField::Radius,
+        SliderField::ActiveBorder,
+        SliderField::ActiveRadius,
+    ];
 
     /// (min, max, step), as in the demo's theme drawer.
     pub fn range(self) -> (f32, f32, f32) {
@@ -66,6 +86,8 @@ impl SliderField {
             SliderField::Blur => (0.0, 40.0, 1.0),
             SliderField::Border => (0.0, 0.4, 0.01),
             SliderField::Radius => (0.0, 20.0, 1.0),
+            SliderField::ActiveBorder => (0.0, 1.0, 0.01),
+            SliderField::ActiveRadius => (0.0, 20.0, 1.0),
             SliderField::Ghost => (0.15, 0.9, 0.01),
             SliderField::Chrome => (0.3, 1.0, 0.01),
             SliderField::Dim => (0.3, 1.0, 0.01),
@@ -81,6 +103,8 @@ impl SliderField {
             SliderField::Blur => "blur",
             SliderField::Border => "border",
             SliderField::Radius => "radius",
+            SliderField::ActiveBorder => "active",
+            SliderField::ActiveRadius => "act. rad",
             SliderField::Ghost => "ghost",
             SliderField::Chrome => "chrome",
             SliderField::Dim => "dim text",
@@ -96,6 +120,8 @@ impl SliderField {
             SliderField::Blur => t.pane.blur,
             SliderField::Border => t.pane.border,
             SliderField::Radius => t.pane.radius,
+            SliderField::ActiveBorder => t.pane.active_border_opacity,
+            SliderField::ActiveRadius => t.pane.active_radius.unwrap_or(t.pane.radius),
             SliderField::Ghost => t.suggestion_opacity,
             SliderField::Chrome => t.chrome_text,
             SliderField::Dim => t.dim_text,
@@ -113,6 +139,8 @@ impl SliderField {
             SliderField::Blur => t.pane.blur = v,
             SliderField::Border => t.pane.border = v,
             SliderField::Radius => t.pane.radius = v,
+            SliderField::ActiveBorder => t.pane.active_border_opacity = v,
+            SliderField::ActiveRadius => t.pane.active_radius = Some(v),
             SliderField::Ghost => t.suggestion_opacity = v,
             SliderField::Chrome => t.chrome_text = v,
             SliderField::Dim => t.dim_text = v,
@@ -128,13 +156,14 @@ impl SliderField {
             SliderField::Window
             | SliderField::Opacity
             | SliderField::Border
+            | SliderField::ActiveBorder
             | SliderField::Ghost
             | SliderField::Chrome
             | SliderField::Dim
             | SliderField::Drawer => {
                 format!("{:.0}%", v * 100.0)
             }
-            SliderField::Blur | SliderField::Radius => format!("{v:.0}px"),
+            SliderField::Blur | SliderField::Radius | SliderField::ActiveRadius => format!("{v:.0}px"),
         }
     }
 
@@ -181,5 +210,18 @@ mod tests {
         assert_eq!(SliderField::Radius.display(&t), "20px");
         ColorField::Bg(2).set(&mut t, Color([1, 2, 3]));
         assert_eq!(t.background.colors[2], Color([1, 2, 3]));
+    }
+
+    #[test]
+    fn focused_border_controls_show_the_effective_values() {
+        let mut t = ThemeConfig::default();
+        assert_eq!(ColorField::ActiveBorder.get(&t), t.accent);
+        assert_eq!(ColorField::Border.get(&t), Color([0xff; 3]));
+        assert_eq!(SliderField::ActiveRadius.get(&t), t.pane.radius);
+        assert_eq!(SliderField::ActiveBorder.display(&t), "60%");
+        SliderField::ActiveRadius.set(&mut t, 3.0);
+        assert_eq!(t.pane.active_radius, Some(3.0));
+        ColorField::ActiveBorder.set(&mut t, Color([1, 2, 3]));
+        assert_eq!(t.pane.active_border_color, Some(Color([1, 2, 3])));
     }
 }
