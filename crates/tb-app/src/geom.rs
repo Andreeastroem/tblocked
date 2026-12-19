@@ -121,6 +121,12 @@ pub enum Hit {
     HiddenRun(PaneId),
     /// A link in a block's output: (pane, block, link text).
     Link(PaneId, u64, String),
+    /// An image in a block's output: (pane, block, image id). Double-click views it.
+    Image(PaneId, u64, u64),
+    /// "reload" on a freed image's stub: (pane, image id).
+    ImageReload(PaneId, u64),
+    /// The image viewer: on the image (true: toggles fit / 1:1) or around it (closes).
+    ImageView(bool),
     Search(PaneId, SearchPart),
     LineFilter(PaneId, u64, LinePart),
     /// The scrollbar marker strip.

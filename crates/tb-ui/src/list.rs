@@ -24,7 +24,7 @@ use crate::{Tones, small_text, width};
 /// Space between blocks, in rows.
 const BLOCK_GAP: f32 = 0.6;
 /// Cells taken by line numbers in a filtered block.
-const NUM_CELLS: u16 = 6;
+pub(crate) const NUM_CELLS: u16 = 6;
 /// Search-match markers drawn at most (distinct lines).
 const MAX_MATCH_TICKS: usize = 2000;
 
@@ -109,6 +109,8 @@ pub(crate) struct Plan {
     pub hits: Vec<(Rect, Hit)>,
     /// Top-left of the live screen, if on screen.
     pub screen_origin: Option<(f32, f32)>,
+    /// Images in frozen output that are (partly) in view (FEATURES §20).
+    pub images: Vec<crate::images::Placed>,
 }
 
 #[derive(Clone, Debug)]
@@ -288,6 +290,8 @@ pub(crate) fn plan(
     let mut p = Plan::default();
     let searching = ui.search.active();
     let results = ui.search.results.as_ref().filter(|_| searching);
+    // Freed images take one row: update which lines collapse before measuring.
+    crate::images::sync_collapsed(s);
 
     // ---- pass 1: heights ----
     let mut items: Vec<(Item, f32)> = Vec::new(); // (item, top row)
@@ -450,6 +454,7 @@ pub(crate) fn plan(
     }
 
     p.geom = Some(ListGeom { total, view, scroll, max_scroll, sticky: p.sticky.map(|(i, _)| s.blocks[i].id), gutter });
+    crate::images::plan_list(&mut p, s, list, cell, c.id);
     p
 }
 
@@ -881,6 +886,9 @@ pub(crate) fn draw(
                 // Text on the current match is drawn dark on its bright mark.
                 let cur_cells = current.filter(|m| m.block == b.id && m.line == *line as i32).map(|m| m.start..m.end);
                 out.visit_line(*line, |off, ch_, style| {
+                    if tb_term::images::is_marker(ch_) {
+                        return;
+                    }
                     let (fg, bg) = tb_term::resolve_style(style, palette);
                     let mut attr = style.attr;
                     while li < links.len() && links[li].end <= off {
@@ -933,13 +941,16 @@ pub(crate) fn draw(
                         max_x - x,
                     );
                 }
-                small_text(&mut p.layer, c.small, x, ty, " · show all (⌘.) · ⌥⌘F filter lines", t.dim, max_x - x);
+                let x =
+                    small_text(&mut p.layer, c.small, x, ty, " · show all (⌘.) · ⌥⌘F filter lines", t.dim, max_x - x);
+                let th = (ch - 6.0 * sc).round();
+                crate::images::draw_thumbs(&mut p.layer, s, b.id, x + 4.0 * sc, y + 3.0 * sc, th, max_x);
             }
             Kind::Collapsed(n) => {
                 let r = Rect::new(x0, y + 2.0 * sc, list.w, ch - 4.0 * sc);
                 p.layer.quads.push(Quad::rounded(r, t.hover, 5.0 * sc));
                 let ty = y + ((ch - c.small.height) / 2.0).round();
-                small_text(
+                let x = small_text(
                     &mut p.layer,
                     c.small,
                     x0 + 8.0 * sc,
@@ -948,6 +959,8 @@ pub(crate) fn draw(
                     t.dim,
                     list.w,
                 );
+                let th = (ch - 6.0 * sc).round();
+                crate::images::draw_thumbs(&mut p.layer, s, b.id, x + 4.0 * sc, y + 3.0 * sc, th, max_x);
             }
             Kind::Gap(n) => {
                 let ty = y + ((ch - c.small.height) / 2.0).round();
@@ -998,9 +1011,11 @@ pub(crate) fn draw(
             Kind::Live(n) => {
                 let cur = if pane.mode == InputMode::Running { c.cursor } else { None };
                 draw_grid(&mut p, &s.emu, (x0, y), *n, cur, t);
+                crate::images::draw_grid_images(&mut p.layer, s, (x0, y), *n, list.w, cell);
             }
         }
     }
+    crate::images::draw_list(&mut p.layer, plan, cell, c.small, t);
     for (y, n) in &plan.hidden {
         let r = Rect::new(x0, y + 2.0 * sc, list.w, ch - 4.0 * sc);
         let hovered = crate::contains(r, pointer.0, pointer.1);
@@ -1014,6 +1029,7 @@ pub(crate) fn draw(
         && let Some(o) = plan.screen_origin
     {
         draw_grid(&mut p, &s.emu, o, s.emu.content_rows(), c.cursor, t);
+        crate::images::draw_grid_images(&mut p.layer, s, o, s.emu.content_rows(), list.w, cell);
     }
     let mut layers = vec![p.layer];
     for (area, view) in &result_views {

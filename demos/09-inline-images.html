@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tblocked · inline images</title>
+<style>
+  :root {
+    --accent: #7aa2f7; --accent-2: #bb9af7; --fg: #d7dae0; --fg-dim: #7d8496;
+    --ok: #9ece6a; --err: #f7768e; --warn: #e0af68;
+    --border: rgba(255,255,255,.1); --pane-bg: rgba(20,24,36,.55); --alt-bg: rgba(20,24,36,.96);
+    --sel: rgba(122,162,247,.10); --hover: rgba(255,255,255,.06); --lh: 19.5px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg); overflow: hidden;
+    background: radial-gradient(at 12% 18%, #3b2f6b 0, transparent 55%), radial-gradient(at 88% 22%, #1f4f6b 0, transparent 50%),
+                radial-gradient(at 50% 95%, #4a2a4f 0, transparent 55%), #0d1018;
+    display: flex; flex-direction: column;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+  kbd { font: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: rgba(255,255,255,.05); }
+  .dim { color: var(--fg-dim); } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); } .acc { color: var(--accent); } .acc2 { color: var(--accent-2); }
+
+  .top { display: flex; align-items: center; gap: 10px; padding: 8px 12px; flex: none; flex-wrap: wrap; }
+  .top h1 { font-size: 13px; font-weight: 600; margin: 0; }
+  .spacer { flex: 1; }
+  .hint { color: var(--fg-dim); font-size: 12px; }
+
+  .main { flex: 1; display: flex; gap: 8px; margin: 0 12px 10px; min-height: 0; }
+  .glass { background: var(--pane-bg); border: 1px solid var(--border); border-radius: 10px;
+    backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3); }
+
+  /* pane */
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; border-color: rgba(122,162,247,.55); }
+  .phead { flex: none; display: flex; align-items: center; gap: 8px; padding: 3px 10px; border-bottom: 1px solid var(--border); background: rgba(255,255,255,.03); user-select: none; }
+  .phead .ptitle { white-space: nowrap; } .phead .psub { color: var(--fg-dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .listwrap { flex: 1; position: relative; min-height: 0; }
+  .list { position: absolute; inset: 0; overflow-y: auto; padding: 6px 0 24px; scrollbar-width: thin; }
+  .block { margin: 0 14px 6px 8px; border-radius: 6px; border: 1px solid transparent; }
+  .block.sel { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .bhead { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 4px 10px; font-size: 11px; color: var(--fg-dim);
+    cursor: pointer; white-space: nowrap; overflow: hidden; background: color-mix(in srgb, #141824 70%, transparent); border-radius: 6px 6px 0 0; }
+  .bhead .ichip { color: var(--accent-2); }
+  .bhead .acts { margin-left: auto; display: flex; gap: 2px; opacity: 0; }
+  .block:hover .acts, .block.sel .acts { opacity: 1; }
+  .acts button { padding: 0 6px; border-radius: 4px; color: var(--fg-dim); } .acts button:hover { background: var(--hover); color: var(--fg); }
+  .bcmd { padding: 0 10px; white-space: pre-wrap; word-break: break-all; }
+  .bcmd::before { content: "❯ "; color: var(--accent); }
+  .out { padding: 2px 10px 6px; }
+  .tline { white-space: pre-wrap; word-break: break-all; min-height: var(--lh); line-height: var(--lh); }
+  .foldrow { color: var(--fg-dim); padding: 2px 10px 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .foldrow button { color: var(--accent); }
+  .thumbs { display: inline-flex; gap: 4px; }
+  .thumbs img { height: 24px; border-radius: 3px; border: 1px solid var(--border); display: block; }
+
+  /* images */
+  .imgcell { position: relative; margin: 2px 0; }
+  .imgcell .frame { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
+  .imgcell.crop { overflow-x: auto; scrollbar-width: thin; }
+  .imgcell.crop .frame { max-width: none; }
+  .imgcell img.pic { display: block; border-radius: 2px; cursor: zoom-in; }
+  .imgcell.fit img.pic { max-width: 100%; height: auto; }
+  .imgcell .badge { position: absolute; right: 4px; top: 4px; font-size: 10px; padding: 0 5px; border-radius: 4px; background: rgba(0,0,0,.6); color: var(--fg-dim); display: none; }
+  .imgcell .cropnote { font-size: 11px; color: var(--warn); }
+  body.debug .imgcell.gpu .frame { outline: 2px solid var(--ok); outline-offset: 1px; }
+  body.debug .imgcell .badge { display: block; } body.debug .imgcell.gpu .badge { color: var(--ok); }
+  .stub { border: 1px dashed rgba(255,255,255,.18); border-radius: 4px; color: var(--fg-dim); display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 0 10px; text-align: center; margin: 2px 0; }
+  .stub.line { justify-content: flex-start; height: var(--lh); line-height: var(--lh); border-style: none; padding: 0; }
+  .stub button { color: var(--accent); }
+  .tip { position: fixed; z-index: 50; pointer-events: none; background: var(--alt-bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 11px; white-space: pre; display: none; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+
+  /* input */
+  .input { flex: none; border-top: 1px solid var(--border); padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .input .row { display: flex; align-items: center; gap: 6px; }
+  .input .row::before { content: "❯"; color: var(--accent); }
+  .input input { flex: 1; background: none; border: 0; outline: none; font: inherit; color: var(--fg); }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; font-size: 11px; }
+  .chips button { border: 1px solid var(--border); border-radius: 10px; padding: 0 8px; color: var(--fg-dim); }
+  .chips button:hover { color: var(--fg); border-color: var(--accent); }
+
+  /* alt screen (w3m) */
+  .alt { position: absolute; inset: 0; background: #10131c; display: none; flex-direction: column; z-index: 5; }
+  .alt.on { display: flex; }
+  .alt .page { flex: 1; overflow: auto; padding: 10px 14px; line-height: var(--lh); }
+  .alt .page a { color: var(--accent); text-decoration: underline; cursor: pointer; border-radius: 3px; }
+  .alt .page img { display: block; margin: 6px 0; max-width: 100%; }
+  .alt .status { flex: none; background: #2a3045; color: var(--fg); padding: 0 10px; line-height: var(--lh); }
+
+  /* viewer layer */
+  .viewer { position: fixed; inset: 0; z-index: 40; background: rgba(5,7,12,.82); backdrop-filter: blur(6px); display: none; flex-direction: column; }
+  .viewer.on { display: flex; }
+  .viewer .vbar { flex: none; display: flex; gap: 12px; align-items: center; padding: 8px 14px; color: var(--fg-dim); font-size: 12px; flex-wrap: wrap; }
+  .viewer .vbar button { border: 1px solid var(--border); border-radius: 6px; padding: 0 8px; color: var(--fg); }
+  .viewer .vbody { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 0 16px 16px; }
+  .viewer.fitmode .vbody img { max-width: 100%; max-height: 100%; }
+  .viewer:not(.fitmode) .vbody { align-items: flex-start; justify-content: flex-start; }
+
+  /* side panel */
+  .side { width: 360px; flex: none; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 12px; font-size: 12px; scrollbar-width: thin; }
+  .side h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); margin: 0 0 4px; font-weight: 500; }
+  .meter { display: flex; flex-direction: column; gap: 3px; }
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+  .bar i.hot { background: var(--warn); }
+  .mrow { display: flex; justify-content: space-between; gap: 8px; }
+  .opt { display: flex; flex-direction: column; gap: 3px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; align-self: flex-start; flex-wrap: wrap; }
+  .seg button { padding: 1px 9px; color: var(--fg-dim); }
+  .seg button.on { background: rgba(187,154,247,.18); color: var(--fg); }
+  .qs { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+  .qs li::marker { color: var(--accent); }
+  .qs b { font-weight: 600; }
+  .note { color: var(--fg-dim); font-size: 11px; }
+  .log { color: var(--fg-dim); font-size: 11px; max-height: 110px; overflow-y: auto; white-space: pre-wrap; }
+
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--alt-bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; z-index: 60; opacity: 0; transition: opacity .2s; pointer-events: none; font-size: 12px; }
+  .toast.on { opacity: 1; }
+
+  @media (max-width: 820px) {
+    body { overflow: auto; }
+    .main { flex-direction: column; margin: 0 16px 10px; }
+    .pane { min-height: 70vh; }
+    .side { width: auto; overflow: visible; }
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>09 · inline images in blocks</h1>
+  <span class="hint">kitty graphics + iTerm2 OSC 1337 · click a block header to fold · double-click an image (or select its block + <kbd>⌥Y</kbd>) to view · <kbd>⌥.</kbd> fold · <kbd>⌥C</kbd> copy · <kbd>Esc</kbd></span>
+  <span class="spacer"></span>
+  <label class="hint"><input type="checkbox" id="dbg"> show GPU textures</label>
+</div>
+
+<div class="main">
+  <div class="pane glass">
+    <div class="phead"><span class="ptitle">zsh</span><span class="psub">~/proj/plots</span><span class="dim">fold:auto</span></div>
+    <div class="listwrap">
+      <div class="list" id="list"></div>
+      <div class="alt" id="alt">
+        <div class="page" id="altpage"></div>
+        <div class="status">w3m · Example Domain · <span class="dim">click a link or Tab / ↩ · q quit · the image lives with the alt screen</span></div>
+      </div>
+    </div>
+    <div class="input">
+      <div class="row"><input id="cmd" placeholder="try: kitten icat fjord.jpg · python plot.py · imgcat bars.png · viu -w 20 avatar.png · w3m example.org · ls · clear" autocomplete="off" spellcheck="false"></div>
+      <div class="chips" id="chips"></div>
+    </div>
+  </div>
+
+  <div class="side glass">
+    <div>
+      <h2>Memory (this demo's simulated numbers)</h2>
+      <div class="meter">
+        <div class="mrow"><span>Decoded images (RAM)</span><span id="ramTxt"></span></div>
+        <div class="bar"><i id="ramBar"></i></div>
+        <div class="mrow"><span>GPU textures (visible only)</span><span id="gpuTxt"></span></div>
+        <div class="bar"><i id="gpuBar"></i></div>
+        <div class="note">RAM = width × height × 4 bytes per decoded image. Only images on screen have a GPU texture; folded, off-screen and freed ones have none.</div>
+      </div>
+    </div>
+
+    <div>
+      <h2>Variants</h2>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div class="opt"><span>Image pool cap (all panes)</span><div class="seg" data-opt="cap"><button data-v="16">16 MB</button><button data-v="32">32 MB</button><button data-v="64">64 MB</button></div></div>
+        <div class="opt"><span>Freed image</span><div class="seg" data-opt="stub"><button data-v="space">keeps its space</button><button data-v="line">collapses to one line</button></div></div>
+        <div class="opt"><span>Folded block</span><div class="seg" data-opt="fold"><button data-v="count">count only</button><button data-v="thumbs">thumbnails</button></div></div>
+        <div class="opt"><span>Image wider than the pane</span><div class="seg" data-opt="wide"><button data-v="fit">scale to fit</button><button data-v="crop">crop + scroll</button></div></div>
+        <div class="opt"><span><kbd>⌥C</kbd> on a block with an image</span><div class="seg" data-opt="copy"><button data-v="text">text only</button><button data-v="image">image if it has one</button></div></div>
+      </div>
+    </div>
+
+    <div>
+      <h2>Decided 2026-12-06</h2>
+      <ol class="qs">
+        <li>kitty graphics + iTerm2 <code>OSC 1337</code>; no sixel.</li>
+        <li>A separate image pool shared by all panes, 32 MB by default; least recently used freed first.</li>
+        <li>A freed image collapses to one line naming it (file, size, memory), with "reload" when it was sent as a file path.</li>
+        <li>Folded blocks show thumbnails (trial).</li>
+        <li>Wide images scale to fit.</li>
+        <li>Viewer: double-click, or <b>⌘Y</b> with the block selected (demo: <kbd>⌥Y</kbd>); ← → step through the block's images. <span class="warn">⌘Y is proposed</span> (Finder's Quick Look key; Space already folds).</li>
+        <li>⌘C copies the image when the output has one.</li>
+        <li>Full-screen apps' images are freed on exit.</li>
+        <li>Search ignores images.</li>
+      </ol>
+    </div>
+
+    <div>
+      <h2>Event log</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+</div>
+
+<div class="viewer fitmode" id="viewer">
+  <div class="vbar"><span id="vinfo"></span><span class="spacer" style="flex:1"></span><button id="vfit">1:1</button><button id="vclose">close · Esc</button></div>
+  <div class="vbody"><img id="vimg" alt=""></div>
+</div>
+<div class="tip" id="tip"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s);
+  const MB = 1024 * 1024;
+  const opts = { cap: '32', stub: 'line', fold: 'thumbs', wide: 'fit', copy: 'image' };
+  const lh = 19.5;
+  let CW = 7.8;
+  { const s = document.createElement('span'); s.textContent = 'M'.repeat(100); s.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+    document.body.appendChild(s); CW = s.getBoundingClientRect().width / 100; s.remove(); }
+
+  // ---------- image generators (stand-ins for real files) ----------
+  function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
+  function rnd(seed) { let s = seed * 9301 + 49297; return () => ((s = (s * 9301 + 49297) % 233280) / 233280); }
+  const gens = {
+    photo(seed) {
+      const [c, g] = canvas(1920, 1080), r = rnd(seed);
+      const hue = 200 + r() * 140;
+      const sky = g.createLinearGradient(0, 0, 0, 700);
+      sky.addColorStop(0, `hsl(${hue},55%,22%)`); sky.addColorStop(1, `hsl(${(hue + 120) % 360},70%,62%)`);
+      g.fillStyle = sky; g.fillRect(0, 0, 1920, 1080);
+      g.fillStyle = `hsl(${(hue + 150) % 360},90%,80%)`; g.beginPath(); g.arc(600 + r() * 700, 420, 90, 0, 7); g.fill();
+      for (let l = 0; l < 4; l++) {
+        g.fillStyle = `hsl(${hue},35%,${30 - l * 6}%)`; g.beginPath(); g.moveTo(0, 1080);
+        const a = r() * 6, b = r() * 6, base = 470 + l * 85;
+        for (let x = 0; x <= 1920; x += 16) g.lineTo(x, base - 110 * Math.abs(Math.sin(x / 260 + a)) - 50 * Math.sin(x / 70 + b));
+        g.lineTo(1920, 1080); g.fill();
+      }
+      const w = g.createLinearGradient(0, 820, 0, 1080); w.addColorStop(0, `hsla(${hue},60%,40%,.75)`); w.addColorStop(1, `hsla(${hue},60%,10%,.95)`);
+      g.fillStyle = w; g.fillRect(0, 820, 1920, 260);
+      return c.toDataURL('image/jpeg', .85);
+    },
+    plot(seed) {
+      const [c, g] = canvas(1280, 800), r = rnd(seed);
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, 1280, 800);
+      g.strokeStyle = '#e4e6eb'; g.lineWidth = 2;
+      for (let i = 0; i <= 10; i++) { g.beginPath(); g.moveTo(110 + i * 112, 60); g.lineTo(110 + i * 112, 700); g.stroke(); }
+      for (let i = 0; i <= 6; i++) { g.beginPath(); g.moveTo(110, 60 + i * 107); g.lineTo(1230, 60 + i * 107); g.stroke(); }
+      g.strokeStyle = '#333'; g.lineWidth = 3; g.strokeRect(110, 60, 1120, 640);
+      const line = (col, k, noise) => { g.strokeStyle = col; g.lineWidth = 5; g.beginPath();
+        for (let x = 0; x <= 1120; x += 8) { const t = x / 1120; const y = 60 + 640 * (0.08 + 0.85 * Math.exp(-t * k) + (r() - .5) * noise); x ? g.lineTo(110 + x, y) : g.moveTo(110, y); } g.stroke(); };
+      line('#1f77b4', 4.5, .03); line('#ff7f0e', 3.2, .05);
+      g.fillStyle = '#222'; g.font = '30px sans-serif'; g.fillText('loss', 20, 380); g.fillText('epoch', 620, 770);
+      g.fillStyle = '#1f77b4'; g.fillRect(1000, 90, 30, 6); g.fillStyle = '#ff7f0e'; g.fillRect(1000, 130, 30, 6);
+      g.fillStyle = '#222'; g.font = '26px sans-serif'; g.fillText('train', 1045, 100); g.fillText('val', 1045, 140);
+      return c.toDataURL('image/png');
+    },
+    bars(seed) {
+      const [c, g] = canvas(800, 500), r = rnd(seed);
+      g.fillStyle = '#161a26'; g.fillRect(0, 0, 800, 500);
+      for (let i = 0; i < 8; i++) {
+        const h = 80 + r() * 340, gr = g.createLinearGradient(0, 460 - h, 0, 460);
+        gr.addColorStop(0, '#bb9af7'); gr.addColorStop(1, '#7aa2f7'); g.fillStyle = gr;
+        g.beginPath(); g.roundRect(50 + i * 92, 460 - h, 60, h, 8); g.fill();
+      }
+      g.fillStyle = '#7d8496'; g.font = '22px monospace'; g.fillText('requests / hour', 50, 40);
+      return c.toDataURL('image/png');
+    },
+    avatar(seed) {
+      const [c, g] = canvas(256, 256), r = rnd(seed);
+      g.fillStyle = '#20263a'; g.fillRect(0, 0, 256, 256);
+      g.fillStyle = `hsl(${r() * 360},70%,65%)`;
+      for (let y = 0; y < 5; y++) for (let x = 0; x < 3; x++) if (r() > .45) { g.fillRect(28 + x * 40, 28 + y * 40, 40, 40); g.fillRect(28 + (4 - x) * 40, 28 + y * 40, 40, 40); }
+      return c.toDataURL('image/png');
+    },
+    banner() {
+      const [c, g] = canvas(1000, 300);
+      const gr = g.createLinearGradient(0, 0, 1000, 300); gr.addColorStop(0, '#3b2f6b'); gr.addColorStop(1, '#1f4f6b');
+      g.fillStyle = gr; g.fillRect(0, 0, 1000, 300);
+      g.fillStyle = '#d7dae0'; g.font = 'bold 64px sans-serif'; g.fillText('example', 60, 175);
+      return c.toDataURL('image/png');
+    },
+  };
+
+  // ---------- model ----------
+  let nextImg = 1, nextBlock = 1, clock = 0, seedN = 3;
+  const images = new Map();   // id -> {id,w,h,bytes,src,gen,seed,proto,transfer,path,cols,evicted,lastUsed,blockId}
+  const blocks = [];          // {id,cmd,items:[{t:'text',s}|{t:'img',id}],folded}
+  let selId = null;
+
+  function addImage(gen, w, h, o) {
+    const im = { id: nextImg++, w, h, bytes: w * h * 4, gen, seed: seedN++, src: null, evicted: false, lastUsed: ++clock, ...o };
+    im.src = gens[gen](im.seed);
+    images.set(im.id, im); return im;
+  }
+  const ramUsed = () => { let s = 0; images.forEach(i => { if (!i.evicted) s += i.bytes; }); return s; };
+  const thumbBytes = () => opts.fold === 'thumbs' ? [...images.values()].length * 96 * 96 * 4 : 0;
+
+  function enforceCap(protect) {
+    const cap = +opts.cap * MB;
+    while (ramUsed() > cap) {
+      const cand = [...images.values()].filter(i => !i.evicted && i.id !== protect).sort((a, b) => a.lastUsed - b.lastUsed)[0];
+      if (!cand) break;
+      cand.evicted = true; cand.src = null;
+      log(`freed image #${cand.id} (${fmt(cand.bytes)}, ${cand.transfer === 'file' ? 'reloadable from ' + cand.path : 'sent inline, gone'})`);
+    }
+  }
+
+  // ---------- commands ----------
+  const T = s => ({ t: 'text', s });
+  const I = im => ({ t: 'img', id: im.id });
+  const cmds = [
+    { re: /^ls\b/, run: () => [T('avatar.png  bars.png  build.log  fjord.jpg  plot.py  train.py')] },
+    { re: /^(kitten icat|icat)\b/, run: (c) => { const p = (c.split(/\s+/).pop() || 'fjord.jpg');
+        return [I(addImage('photo', 1920, 1080, { proto: 'kitty', transfer: 'file', name: p.includes('.') ? p : 'fjord.jpg', path: '~/proj/plots/' + (p.includes('.') ? p : 'fjord.jpg') }))]; } },
+    { re: /^python\b/, run: (c) => { const f = c.split(/\s+/)[1] || 'plot.py'; return [T('epoch 10/10  train 0.081  val 0.112'), I(addImage('plot', 1280, 800, { proto: 'kitty', transfer: 'inline', path: null, name: `figure 1 (${f})` })), T('loss per run:'), I(addImage('plot', 1280, 800, { proto: 'kitty', transfer: 'inline', path: null, name: `figure 2 (${f})` })), T('saved model to ./out/model.pt')]; } },
+    { re: /^imgcat\b/, run: () => [I(addImage('bars', 800, 500, { proto: 'iTerm2 OSC 1337', transfer: 'inline', path: null, name: 'bars.png' }))] },
+    { re: /^viu\b/, run: (c) => { const m = c.match(/-w\s+(\d+)/); return [I(addImage('avatar', 256, 256, { proto: 'kitty', transfer: 'shm', path: null, name: 'avatar.png', cols: m ? +m[1] : 20 }))]; } },
+    { re: /^w3m\b/, run: () => { openAlt(); return null; } },
+    { re: /^clear$/, run: () => { blocks.length = 0; images.clear(); log('clear: every image in this pane freed'); return null; } },
+  ];
+  function exec(cmd) {
+    cmd = cmd.trim(); if (!cmd) return;
+    const c = cmds.find(c => c.re.test(cmd));
+    const items = c ? c.run(cmd) : [T(`zsh: command not found: ${cmd.split(/\s+/)[0]}  (demo knows: ls, kitten icat, python, imgcat, viu, w3m, clear)`)];
+    if (items) {
+      const b = { id: nextBlock++, cmd, items, folded: false };
+      blocks.push(b); items.forEach(it => { if (it.t === 'img') images.get(it.id).blockId = b.id; });
+      const last = items.find(i => i.t === 'img'); enforceCap(last && last.id);
+    }
+    render(); const L = $('#list'); L.scrollTop = L.scrollHeight;
+  }
+
+  // ---------- w3m alt screen ----------
+  let altImg = null;
+  function openAlt() {
+    altImg = addImage('banner', 1000, 300, { proto: 'kitty', transfer: 'inline', path: null, name: 'banner', alt: true });
+    enforceCap(altImg.id);
+    altPage('home'); $('#alt').classList.add('on'); $('#cmd').blur(); log(`w3m: alt screen on, image #${altImg.id} (${fmt(altImg.bytes)})`); meters();
+  }
+  const pages = {
+    home: () => `<b>Example Domain</b><br><img src="${altImg.src}" style="width:${altImg.w / 2}px"><br>
+      This domain is for use in illustrative examples in documents. You may use this domain in literature without prior coordination.<br><br>
+      <a data-href="info">More information...</a> · <a data-href="docs">Example docs</a><br><br><span class="dim">(w3m drew the banner with the kitty protocol. It is in the image pool while w3m runs.)</span>`,
+    info: () => `<b>IANA-managed Reserved Domains</b><br><br>Certain domains are set aside for documentation and testing.<br>
+      They cannot be registered or transferred.<br><br><a data-href="home">← back to Example Domain</a> · <a data-href="docs">Example docs</a>`,
+    docs: () => `<b>Example docs</b><br><br>Nothing here either; this page just proves the links work.<br><br><a data-href="home">← back to Example Domain</a>`,
+  };
+  let linkIdx = -1;
+  function altPage(k) { $('#altpage').innerHTML = pages[k](); linkIdx = -1; $('#altpage').scrollTop = 0; }
+  function links() { return [...$('#altpage').querySelectorAll('a[data-href]')]; }
+  function markLink() { links().forEach((a, i) => a.style.background = i === linkIdx ? 'rgba(122,162,247,.3)' : ''); }
+  function altKey(e) {
+    if (e.key === 'q') { e.preventDefault(); closeAlt(); return; }
+    const L = links(); if (!L.length) return;
+    if (e.key === 'Tab') { e.preventDefault(); linkIdx = (linkIdx + (e.shiftKey ? L.length - 1 : 1)) % L.length; markLink(); }
+    if (e.key === 'Enter' && linkIdx >= 0) { e.preventDefault(); altPage(L[linkIdx].dataset.href); }
+  }
+  $('#altpage').addEventListener('click', e => { const a = e.target.closest('a[data-href]'); if (a) altPage(a.dataset.href); });
+  function closeAlt() {
+    if (!altImg) return;
+    images.delete(altImg.id); log(`w3m exited: alt-screen image #${altImg.id} freed`); altImg = null;
+    $('#alt').classList.remove('on');
+    const b = { id: nextBlock++, cmd: 'w3m example.org', items: [T('(full-screen app exited · nothing kept in the block)')], folded: false };
+    blocks.push(b); render(); $('#cmd').focus();
+  }
+
+  // ---------- render ----------
+  const fmt = b => (b / MB).toFixed(b < 10 * MB ? 1 : 0) + ' MB';
+  const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  function dispSize(im) { // points: retina pixels / 2, or the cell width the app asked for
+    if (im.cols) { const w = im.cols * CW; return [w, w * im.h / im.w]; }
+    return [im.w / 2, im.h / 2];
+  }
+  function imgHTML(im) {
+    const [w, h] = dispSize(im);
+    const rows = Math.ceil(h / lh), cols = Math.ceil(w / CW);
+    if (im.evicted) {
+      const reload = im.transfer === 'file' ? `<button data-reload="${im.id}">reload from ${esc(im.path)}</button>` : `<span>sent inline · can't reload</span>`;
+      if (opts.stub === 'line') return `<div class="stub line">▨ freed image · <span style="color:var(--fg)">${esc(im.name)}</span> · ${im.w}×${im.h} · ${fmt(im.bytes)} · ${reload}</div>`;
+      return `<div class="stub" style="height:${rows * lh}px;max-width:100%;width:${w}px">▨ freed image · ${esc(im.name)} · ${im.w}×${im.h} · ${fmt(im.bytes)} · ${reload}</div>`;
+    }
+    const tipData = `${im.name} · ${im.proto} · #${im.id}\n${im.w}×${im.h} px · ${fmt(im.bytes)} decoded\ncovers ${cols}×${rows} cells\nsent as: ${im.transfer === 'file' ? 'file path ' + im.path : im.transfer === 'shm' ? 'shared memory' : 'inline base64'}`;
+    const wide = w > 1; // css decides
+    return `<div class="imgcell ${opts.wide}" data-img="${im.id}" style="min-height:${opts.wide === 'fit' ? 0 : rows * lh}px">
+      <div class="frame"><img class="pic" src="${im.src}" data-tip="${esc(tipData)}" data-view="${im.id}" style="width:${w}px" alt=""><span class="badge">GPU · ${fmt(im.bytes)}</span></div>
+      ${opts.wide === 'crop' ? `<div class="cropnote" data-cropnote></div>` : ''}</div>`;
+  }
+  function render() {
+    const L = $('#list'), st = L.scrollTop;
+    L.innerHTML = blocks.map(b => {
+      const imgs = b.items.filter(i => i.t === 'img').map(i => images.get(i.id)).filter(Boolean);
+      const chip = imgs.length ? `<span class="ichip">🖼 ${imgs.length} · ${fmt(imgs.reduce((s, i) => s + (i.evicted ? 0 : i.bytes), 0))}</span>` : '';
+      let body;
+      if (b.folded) {
+        const th = opts.fold === 'thumbs' && imgs.length ? `<span class="thumbs">${imgs.map(i => i.evicted && !i.thumb ? '' : `<img src="${i.thumb || i.src}" alt="">`).join('')}</span>` : '';
+        body = `<div class="foldrow">··· output folded${imgs.length ? ` · ${imgs.length} image${imgs.length > 1 ? 's' : ''} (no GPU texture)` : ''} ${th}<button data-fold="${b.id}">show</button></div>`;
+      } else {
+        body = `<div class="out">${b.items.map(it => it.t === 'text' ? `<div class="tline">${esc(it.s)}</div>` : (images.get(it.id) ? imgHTML(images.get(it.id)) : '')).join('')}</div>`;
+      }
+      return `<div class="block ${b.id === selId ? 'sel' : ''}" data-block="${b.id}">
+        <div class="bhead" data-fold="${b.id}"><span>${b.folded ? '▸' : '▾'}</span><span>#${b.id}</span>${chip}<span class="ok">✓ 0</span>
+          <span class="acts"><button data-copy="${b.id}" title="copy">⧉</button><button data-fold="${b.id}" title="fold">${b.folded ? 'unfold' : 'fold'}</button></span></div>
+        <div class="bcmd">${esc(b.cmd)}</div>${body}</div>`;
+    }).join('') || `<div class="dim" style="padding:10px 18px">empty · run something below</div>`;
+    L.scrollTop = st;
+    if (opts.fold === 'thumbs') makeThumbs();
+    observe(); meters(); cropNotes();
+  }
+  function makeThumbs() {
+    images.forEach(im => { if (im.thumb || !im.src) return;
+      const img = new Image(); img.onload = () => { const [c, g] = canvas(Math.round(96 * im.w / im.h), 96); g.drawImage(img, 0, 0, c.width, c.height); im.thumb = c.toDataURL('image/jpeg', .7); }; img.src = im.src; });
+  }
+  function cropNotes() {
+    document.querySelectorAll('.imgcell.crop').forEach(cell => {
+      const n = cell.querySelector('[data-cropnote]'); if (!n) return;
+      n.textContent = cell.scrollWidth > cell.clientWidth + 1 ? '↔ wider than the pane · scroll sideways' : '';
+    });
+  }
+
+  // ---------- visibility → GPU ----------
+  const visible = new Set();
+  const io = new IntersectionObserver(es => {
+    es.forEach(e => { const id = +e.target.dataset.img;
+      if (e.isIntersecting) { visible.add(id); e.target.classList.add('gpu'); const im = images.get(id); if (im) im.lastUsed = ++clock; }
+      else { visible.delete(id); e.target.classList.remove('gpu'); } });
+    meters();
+  }, { root: $('#list') });
+  function observe() { io.disconnect(); visible.clear(); document.querySelectorAll('.imgcell').forEach(el => io.observe(el)); }
+
+  function meters() {
+    const cap = +opts.cap * MB, ram = ramUsed() + thumbBytes();
+    let gpu = 0, n = 0;
+    visible.forEach(id => { const i = images.get(id); if (i && !i.evicted) { gpu += i.bytes; n++; } });
+    if (altImg) { gpu += altImg.bytes; n++; }
+    $('#ramTxt').textContent = `${fmt(ram)} / ${opts.cap} MB` + (thumbBytes() ? ` (thumbs ${fmt(thumbBytes())})` : '');
+    $('#ramBar').style.width = Math.min(100, ram / cap * 100) + '%'; $('#ramBar').classList.toggle('hot', ram > cap * .8);
+    $('#gpuTxt').textContent = `${n} texture${n === 1 ? '' : 's'} · ${fmt(gpu)}`;
+    $('#gpuBar').style.width = Math.min(100, gpu / cap * 100) + '%';
+  }
+
+  // ---------- interactions ----------
+  function log(s) { const l = $('#log'); l.textContent = `· ${s}\n` + l.textContent; }
+  let tt; function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 1800); }
+  function toggleFold(id) { const b = blocks.find(b => b.id === id); if (!b) return; b.folded = !b.folded; render(); }
+  function copyBlock(id) {
+    const b = blocks.find(b => b.id === id); if (!b) return;
+    const im = b.items.filter(i => i.t === 'img').map(i => images.get(i.id)).find(Boolean);
+    if (opts.copy === 'image' && im) toast(im.evicted ? (im.transfer === 'file' ? `copied ${im.path} (reloaded from disk)` : 'image freed · copied text only') : `copied image ${im.w}×${im.h} to the clipboard`);
+    else { const n = b.items.filter(i => i.t === 'text').length; toast(n ? `copied ${n} line${n > 1 ? 's' : ''} of text` : 'nothing to copy: the output is only an image'); }
+  }
+  let vList = [], vIdx = 0;
+  function view(id) {
+    const im = images.get(id); if (!im || im.evicted) return;
+    const b = blocks.find(b => b.id === im.blockId);
+    vList = b ? b.items.filter(i => i.t === 'img').map(i => images.get(i.id)).filter(i => i && !i.evicted) : [im];
+    vIdx = Math.max(0, vList.indexOf(im)); showV();
+  }
+  function showV() {
+    const im = vList[vIdx]; im.lastUsed = ++clock;
+    $('#vimg').src = im.src; $('#vinfo').textContent = `${im.name} · ${im.w}×${im.h} · ${im.proto}` + (vList.length > 1 ? ` · ${vIdx + 1} / ${vList.length} (← →)` : '') + ' · no extra RAM, one full-size texture while open';
+    $('#viewer').classList.add('on', 'fitmode'); $('#vfit').textContent = '1:1';
+  }
+  function closeViewer() { $('#viewer').classList.remove('on'); $('#vimg').removeAttribute('src'); }
+
+  $('#list').addEventListener('click', e => {
+    const r = e.target.closest('[data-reload]');
+    if (r) { const im = images.get(+r.dataset.reload); im.src = gens[im.gen](im.seed); im.evicted = false; im.lastUsed = ++clock; log(`reloaded #${im.id} from ${im.path}`); enforceCap(im.id); render(); return; }
+    const c = e.target.closest('[data-copy]'); if (c) { copyBlock(+c.dataset.copy); return; }
+    const f = e.target.closest('[data-fold]'); if (f) { selId = +f.dataset.fold; toggleFold(+f.dataset.fold); return; }
+    const b = e.target.closest('[data-block]'); if (b) { selId = +b.dataset.block; document.querySelectorAll('.block').forEach(x => x.classList.toggle('sel', +x.dataset.block === selId)); }
+  });
+  $('#list').addEventListener('dblclick', e => { const v = e.target.closest('[data-view]'); if (v) view(+v.dataset.view); });
+  $('#list').addEventListener('mousemove', e => {
+    const t = e.target.closest('[data-tip]'), tip = $('#tip');
+    if (!t) { tip.style.display = 'none'; return; }
+    tip.textContent = t.dataset.tip; tip.style.display = 'block';
+    tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+  });
+  $('#list').addEventListener('mouseleave', () => $('#tip').style.display = 'none');
+  $('#viewer').addEventListener('click', e => { if (e.target.id === 'vclose' || e.target.classList.contains('vbody')) closeViewer(); });
+  $('#vfit').addEventListener('click', () => { const v = $('#viewer'); v.classList.toggle('fitmode'); $('#vfit').textContent = v.classList.contains('fitmode') ? '1:1' : 'fit'; });
+  $('#cmd').addEventListener('keydown', e => { if (e.key === 'Enter') { exec(e.target.value); e.target.value = ''; } });
+  $('#dbg').addEventListener('change', e => document.body.classList.toggle('debug', e.target.checked));
+  new ResizeObserver(cropNotes).observe($('#list'));
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if ($('#viewer').classList.contains('on')) { closeViewer(); return; }
+      if (selId) { selId = null; render(); $('#cmd').focus(); }
+      return;
+    }
+    if ($('#viewer').classList.contains('on') && vList.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault(); vIdx = (vIdx + (e.key === 'ArrowRight' ? 1 : vList.length - 1)) % vList.length; showV(); return; }
+    if (altImg) { altKey(e); return; }
+    if (e.altKey && e.code === 'KeyY' && selId) { e.preventDefault();
+      const b = blocks.find(b => b.id === selId); const im = b && b.items.filter(i => i.t === 'img').map(i => images.get(i.id)).find(i => i && !i.evicted);
+      if (im) view(im.id); else toast('no image in this block'); return; }
+    if (e.altKey && (e.code === 'Period') && selId) { e.preventDefault(); toggleFold(selId); }
+    if (e.altKey && e.code === 'KeyC' && selId) { e.preventDefault(); copyBlock(selId); }
+  });
+
+  document.querySelectorAll('.seg[data-opt]').forEach(seg => {
+    const k = seg.dataset.opt;
+    const paint = () => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === opts[k]));
+    seg.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; opts[k] = b.dataset.v; paint();
+      if (k === 'cap') { enforceCap(); log(`pool cap set to ${opts.cap} MB`); }
+      render(); });
+    paint();
+  });
+
+  const chipCmds = ['kitten icat fjord.jpg', 'python plot.py', 'imgcat bars.png', 'viu -w 20 avatar.png', 'w3m example.org', 'ls', 'clear'];
+  $('#chips').innerHTML = chipCmds.map(c => `<button>${c}</button>`).join('');
+  $('#chips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) exec(b.textContent); });
+
+  // seed
+  ['ls', 'kitten icat fjord.jpg', 'python train.py', 'imgcat bars.png', 'viu -w 20 avatar.png'].forEach(exec);
+  log('kitty and OSC 1337 sequences are cut out before the terminal parser; pixels are decoded once on the reader thread');
+  $('#list').scrollTop = 0; $('#cmd').focus();
+})();
+</script>
+</body>
+</html>

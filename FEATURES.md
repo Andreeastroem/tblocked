@@ -241,6 +241,7 @@ The demos run in a browser, which reserves some ⌘ keys, so some demos use ⌥ 
 | blocks | ↑↓ · ↩ · Space · ⌘C · Esc | (block selected) move · re-run · fold · copy output · back to input |
 | blocks | ⌘K | clear blocks |
 | blocks | ⌘. · ⇧⌘. | fold/unfold current block · auto-fold on/off for the pane |
+| blocks | ⌘Y | (block selected) view its image full size (✅ §20) |
 | search | ⌘F · ⌘G / ⇧⌘G | search pane · next / previous match |
 | search | ⌥C · ⌥R · ⌥L | (in search) case · regex · only matching blocks |
 | search | ⌘⇧F · ⌥⌘F | search all panes · filter lines in the current block |
@@ -407,3 +408,17 @@ All items ☑️ accepted 2026-11-28 (items 1–3 and 5–10 in the first round;
 ## 19. Choices from GitHub issues (branch `issue-18`, 2026-12-02)
 
 1. 🟡 **Completion before history** (issue #18): Tab always completes first (paths, commands, then zsh's answer for arguments), so `cd ~/code` + Tab lists the folders there, not the last `cd` from history. The history ghost still shows dimmed and → still accepts it, but Tab never does, not even when completion finds nothing: a history path recorded in another folder (`cd code/programs/tblocked` typed in `~/Public`) doesn't exist from here. A folder zsh lists without its slash (`code`) counts as the same candidate as ours (`code/`), so it doesn't open a menu of one folder twice.
+
+## 20. Inline images in blocks (demo 09, your answers 2026-12-06)
+
+Programs can print real images into block output, for example `kitten icat`, matplotlib's kitty backend, w3m, yazi and `viu`. `alacritty_terminal` parses none of the image protocols, so tblocked cuts the sequences out of the byte stream before the parser, the same way it handles the shell-integration OSCs. **Built on branch `inline-images` (2026-12-06)**; design in ARCHITECTURE §18, build notes and measurements in §18.8–18.9. Config: `[images] enabled = true`, `pool_mb = 32`.
+
+1. ✅ **Protocols:** the kitty graphics protocol (transfer by file path, shared memory or inline base64) plus iTerm2's `OSC 1337;File=`. No sixel.
+2. ✅ **Memory:** decoded images (width × height × 4 bytes) go in their own pool, separate from the text scrollback cap (§13 item 5) and shared by all panes. The default is **32 MB**, set in `config.toml`; we raise it if it becomes a problem. When the pool is full, the least recently viewed image is freed. Only images on screen get a GPU texture; folded, off-screen and freed images have none. ✅ Images wider than the pane are stored at the pane's width (proposed while building, ARCHITECTURE §18.8; you agreed 2026-12-19), so a 4K photo doesn't fill the pool on its own. The cost: the viewer's 1:1 shows the stored size, and widening the pane later doesn't sharpen the image.
+3. ✅ **Freed images** collapse to one line that says it is a freed image and names it (file name, pixel size, memory). An image sent as a file path gets "reload", which reads the file again; one sent inline can't be brought back.
+4. ✅ **Folded blocks show thumbnails** of their images (a trial; we may fall back to a count). A 96 px-high thumbnail costs about 37 KB and is kept even after the full image is freed. An image counts as the rows it covers toward the auto-fold threshold.
+5. ✅ **Images wider than the pane scale down to fit.** We keep the decoded pixels and redraw on resize; the program isn't asked to resend.
+6. **Viewer:** ✅ double-clicking an image opens it full size in a layer; Esc closes it, and ← → step through the block's other images. There's no extra RAM; it uses one larger texture while open. ✅ **⌘Y** (action `view_image`) opens it for the selected block, after Finder's Quick Look key, because Space already folds (else the pinned block, else the last block with an image). Rebind it like any action in `[keys]`, e.g. `"cmd+i" = "view_image"` and `"cmd+y" = "none"` (2026-12-19). ✅ In the viewer: Space also closes it, and `1`/`0` or a click on the image toggles fit / 1:1.
+7. ✅ **⌘C on a selected block copies the image** when the output has one (the first one), else the text. A freed image sent as a file path is read again from disk for the copy.
+8. ✅ **Full-screen apps** (w3m, yazi): their images belong to the alt screen and are freed when the app exits; the block keeps nothing.
+9. ✅ **Search ignores images**, since the protocols carry no alt text.

@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::blocks::{Block, BlockKind, FrozenLines, Limits};
+use crate::images::state::ImageState;
+use crate::images::{ImagePool, SharedPool};
 use crate::osc::{Mark, OscSplitter, Piece};
 use crate::{Emulator, GridSize};
 
@@ -59,6 +61,10 @@ pub struct Session {
     limits: Limits,
     /// Bytes held by finished blocks (the live block is measured directly).
     finished_bytes: usize,
+    /// Kitty ids, transfers and live placements (ARCHITECTURE §18).
+    pub img: ImageState,
+    /// The alternate screen was on after the last feed.
+    was_alt: bool,
 }
 
 fn text_bytes(f: &FrozenLines) -> usize {
@@ -67,6 +73,15 @@ fn text_bytes(f: &FrozenLines) -> usize {
 
 impl Session {
     pub fn new(size: GridSize, palette: std::sync::Arc<crate::Palette>, limits: Limits) -> Session {
+        Session::with_pool(size, palette, limits, ImagePool::global().clone())
+    }
+
+    pub fn with_pool(
+        size: GridSize,
+        palette: std::sync::Arc<crate::Palette>,
+        limits: Limits,
+        pool: SharedPool,
+    ) -> Session {
         Session {
             emu: Emulator::new(size, LIVE_HISTORY, palette),
             splitter: OscSplitter::default(),
@@ -83,6 +98,8 @@ impl Session {
             next_id: 1,
             limits,
             finished_bytes: 0,
+            img: ImageState::new(pool),
+            was_alt: false,
         }
     }
 
@@ -117,11 +134,52 @@ impl Session {
 
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut splitter = std::mem::take(&mut self.splitter);
+        splitter.image_limit = self.img.pool().lock().unwrap().cap().saturating_mul(2).max(1 << 20);
         splitter.feed(bytes, &mut |p| match p {
             Piece::Bytes(b) => self.bytes(b),
             Piece::Mark(m) => self.mark(m),
+            Piece::Kitty(b) => self.image(b, true),
+            Piece::Iterm(b) => self.image(b, false),
         });
         self.splitter = splitter;
+    }
+
+    /// An image sequence: placed into the live grid as marker cells (§18.2).
+    fn image(&mut self, body: &[u8], kitty: bool) {
+        if kitty {
+            self.img.kitty(&mut self.emu, body);
+        } else {
+            self.img.iterm(&mut self.emu, body);
+        }
+        if self.phase == Phase::Output {
+            self.drain_live();
+        }
+        if !matches!(self.phase, Phase::Prompt | Phase::Input) {
+            self.dirty = true;
+        }
+    }
+
+    /// Release the placements of the alternate screen once it is left (§20.8).
+    fn check_alt(&mut self) {
+        let alt = self.emu.modes().alt_screen;
+        if self.was_alt && !alt {
+            self.img.release_live(true);
+        }
+        self.was_alt = alt;
+    }
+
+    /// Clear the live grid; images on it go too (block boundaries).
+    fn clear_screen(&mut self) {
+        self.emu.clear_all();
+        self.img.release_live(false);
+        self.was_alt = false;
+    }
+
+    /// Release the placements of output that is being dropped.
+    fn release_block(&self, b: &Block) {
+        if !b.out.images().is_empty() {
+            self.img.release(b.out.images().iter().map(|r| r.placement));
+        }
     }
 
     fn bytes(&mut self, b: &[u8]) {
@@ -141,6 +199,11 @@ impl Session {
                 self.dirty = true;
             }
         }
+        if !self.img.live.is_empty() || self.was_alt {
+            self.check_alt();
+        } else {
+            self.was_alt = self.emu.modes().alt_screen;
+        }
     }
 
     fn mark(&mut self, m: Mark) {
@@ -155,7 +218,7 @@ impl Session {
                     self.emu.set_scrollback(LIVE_HISTORY);
                 }
                 self.integrated = true;
-                self.emu.clear_all();
+                self.clear_screen();
                 self.phase = Phase::Prompt;
                 self.prompts += 1;
             }
@@ -168,7 +231,7 @@ impl Session {
                 if self.phase == Phase::Output {
                     self.end_command(None);
                 }
-                self.emu.clear_all();
+                self.clear_screen();
                 let command = self.pending_command.take().unwrap_or_default();
                 let id = self.next_id;
                 self.next_id += 1;
@@ -179,7 +242,7 @@ impl Session {
             Mark::CommandEnd(code) => {
                 if self.phase == Phase::Output {
                     self.end_command(code);
-                    self.emu.clear_all();
+                    self.clear_screen();
                     self.phase = Phase::Prompt;
                 }
             }
@@ -202,7 +265,12 @@ impl Session {
     fn drain_live(&mut self) {
         if let Some(b) = self.blocks.back_mut().filter(|b| b.live) {
             if self.emu.history_size() > 0 {
-                self.emu.drain_history(Arc::make_mut(&mut b.out));
+                let out = Arc::make_mut(&mut b.out);
+                let before = out.images().len();
+                self.emu.drain_history(out);
+                if out.images().len() > before {
+                    self.img.frozen(out.images()[before..].iter().map(|r| r.placement));
+                }
             }
             self.enforce_cap();
         }
@@ -212,12 +280,18 @@ impl Session {
         let Some(b) = self.blocks.back_mut().filter(|b| b.live) else { return };
         self.generation += 1;
         let out = Arc::make_mut(&mut b.out);
+        let before = out.images().len();
         self.emu.drain_history(out);
         if self.emu.modes().alt_screen {
             // The program died in full screen: its screen is not output.
             self.emu.feed(b"\x1b[?1049l");
+            self.img.release_live(true);
+            self.was_alt = false;
         }
         self.emu.freeze_screen(out);
+        if out.images().len() > before {
+            self.img.frozen(out.images()[before..].iter().map(|r| r.placement));
+        }
         b.finish(code);
         self.finished_bytes += text_bytes(&b.out);
         self.enforce_cap();
@@ -229,6 +303,7 @@ impl Session {
         let mut out = FrozenLines::default();
         self.emu.drain_history(&mut out);
         self.emu.freeze_screen(&mut out);
+        self.img.frozen(out.images().iter().map(|r| r.placement));
         if (0..out.len()).any(|i| !out.line_text(i).trim().is_empty()) {
             let id = self.next_id;
             self.next_id += 1;
@@ -238,16 +313,21 @@ impl Session {
             b.finish(None);
             self.finished_bytes += text_bytes(&b.out);
             self.blocks.push_back(b);
+        } else {
+            self.img.release(out.images().iter().map(|r| r.placement));
         }
     }
 
     /// ⌘K: drop every finished block.
     pub fn clear_blocks(&mut self) {
+        for b in self.blocks.iter().filter(|b| !b.live) {
+            self.release_block(b);
+        }
         self.blocks.retain(|b| b.live);
         self.finished_bytes = 0;
         self.generation += 1;
         if self.shows_raw_grid() {
-            self.emu.clear_all();
+            self.clear_screen();
         }
         self.dirty = true;
         self.marks_changed = true;
@@ -263,6 +343,7 @@ impl Session {
         }
         while self.finished_bytes + live_bytes(self) > cap && self.blocks.len() > 1 && !self.blocks[0].live {
             let b = self.blocks.pop_front().unwrap();
+            self.release_block(&b);
             self.finished_bytes -= text_bytes(&b.out).min(self.finished_bytes);
             self.marks_changed = true;
             self.generation += 1;
@@ -275,7 +356,12 @@ impl Session {
             let others = self.finished_bytes - if b.live { 0 } else { was.min(self.finished_bytes) };
             let target = cap.saturating_sub(others) * 3 / 4;
             let out = Arc::make_mut(&mut b.out);
+            let had: Vec<u32> = out.images().iter().map(|r| r.placement).collect();
             out.drop_middle(self.limits.head_lines, self.limits.tail_lines, target);
+            if had.len() != out.images().len() {
+                let kept: Vec<u32> = out.images().iter().map(|r| r.placement).collect();
+                self.img.release(had.into_iter().filter(|p| !kept.contains(p)));
+            }
             if !b.live {
                 out.shrink();
                 self.generation += 1;
@@ -290,12 +376,18 @@ impl Session {
             return 0;
         }
         let b = self.blocks.pop_front().unwrap();
+        self.release_block(&b);
         let freed = text_bytes(&b.out);
         self.finished_bytes -= freed.min(self.finished_bytes);
         self.generation += 1;
         self.marks_changed = true;
         self.dirty = true;
         freed
+    }
+
+    /// Every placement this session's blocks hold (for the UI and tests).
+    pub fn image_refs(&self) -> impl Iterator<Item = (u64, &crate::ImageRef)> {
+        self.blocks.iter().flat_map(|b| b.out.images().iter().map(move |r| (b.id, r)))
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -311,6 +403,14 @@ impl Session {
     /// Heap bytes held by frozen output (for the measurement counters).
     pub fn frozen_heap_bytes(&self) -> usize {
         self.blocks.iter().map(|b| b.out.bytes()).sum()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        for b in &self.blocks {
+            self.release_block(b);
+        }
     }
 }
 

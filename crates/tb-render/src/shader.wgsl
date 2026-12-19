@@ -278,3 +278,34 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     let a = textureSample(atlas, samp, in.uv).r;
     return vec4<f32>(in.color.rgb, in.color.a * a);
 }
+
+// ---------- images (FEATURES §20) ----------
+// The image texture is bound as group(1) (same layout as the blur source), one draw per
+// image. Pixels are straight alpha, like every other source here.
+
+struct ImageIn {
+    @location(0) rect: vec4<f32>,
+    @location(1) params: vec4<f32>, // alpha
+};
+
+struct ImageOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) alpha: f32,
+};
+
+@vertex
+fn vs_image(@builtin(vertex_index) vi: u32, im: ImageIn) -> ImageOut {
+    let c = corner(vi);
+    var o: ImageOut;
+    o.pos = to_clip(im.rect.xy + c * im.rect.zw);
+    o.uv = c;
+    o.alpha = im.params.x;
+    return o;
+}
+
+@fragment
+fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
+    let c = textureSample(blurred, blur_samp, in.uv);
+    return vec4<f32>(c.rgb, c.a * in.alpha);
+}

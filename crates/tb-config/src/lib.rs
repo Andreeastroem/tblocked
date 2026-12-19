@@ -22,6 +22,7 @@ pub use watch::Watcher;
 pub struct Config {
     pub general: General,
     pub limits: LimitsConfig,
+    pub images: ImagesConfig,
     pub theme: ThemeConfig,
     /// Key → action overrides, e.g. `"cmd+shift+t" = "new_tab"`, or `"none"` to unbind.
     pub keys: BTreeMap<String, String>,
@@ -34,6 +35,7 @@ impl Default for Config {
         Config {
             general: General::default(),
             limits: LimitsConfig::default(),
+            images: ImagesConfig::default(),
             theme: preset("glass night").unwrap(),
             keys: BTreeMap::new(),
             layouts: BTreeMap::new(),
@@ -92,6 +94,24 @@ impl Default for LimitsConfig {
     }
 }
 
+/// Inline images (FEATURES §20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImagesConfig {
+    /// Show images programs send (kitty graphics, iTerm2 inline images). Off: the
+    /// sequences are dropped and kitty queries are answered with an error, so programs
+    /// fall back to text.
+    pub enabled: bool,
+    /// Decoded images kept across all panes, in MB; the least recently viewed are freed.
+    pub pool_mb: f64,
+}
+
+impl Default for ImagesConfig {
+    fn default() -> Self {
+        ImagesConfig { enabled: true, pool_mb: 32.0 }
+    }
+}
+
 /// A config file that failed to parse.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigError {
@@ -140,6 +160,8 @@ const KNOWN: &[&str] = &[
     "limits.scrollback_pane_mb",
     "limits.scrollback_total_mb",
     "limits.fold_threshold",
+    "images.enabled",
+    "images.pool_mb",
     "theme.name",
     "theme.foreground",
     "theme.accent",
@@ -218,8 +240,13 @@ impl Config {
         let l = &mut self.limits;
         l.scrollback_pane_mb = l.scrollback_pane_mb.clamp(0.5, 4096.0);
         l.scrollback_total_mb = l.scrollback_total_mb.clamp(l.scrollback_pane_mb, 65536.0);
+        self.images.pool_mb = self.images.pool_mb.clamp(1.0, 4096.0);
         self.theme = self.theme.clamped();
         self
+    }
+
+    pub fn image_pool_bytes(&self) -> usize {
+        (self.images.pool_mb * 1024.0 * 1024.0) as usize
     }
 
     pub fn pane_scrollback_bytes(&self) -> usize {

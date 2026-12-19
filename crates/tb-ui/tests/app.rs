@@ -1078,3 +1078,45 @@ fn panes_move_by_dragging_their_header() {
     assert_eq!(a.tab().tree.leaves(), before);
     assert_eq!(a.focused_id(), p1);
 }
+
+fn image_quads(a: &App) -> Vec<tb_scene::ImageQuad> {
+    let f = tb_ui::build(a, &a.geometry);
+    f.scene.layers.iter().flat_map(|l| l.images.iter().cloned()).collect()
+}
+
+#[test]
+fn images_draw_open_in_the_viewer_and_go_with_their_block() {
+    let mut a = app(None, None);
+    let id = a.focused_id();
+    // A 2×2 RGB kitty image (12 zero bytes), then text.
+    a.run_in_pane(id, "printf '\\033_Ga=T,f=24,s=2,v=2,q=2;AAAAAAAAAAAAAAAA\\033\\\\\\n'; echo after");
+    wait(&mut a, "the image block", |a| finished_blocks(a) == 1 && a.focused_pane().mode == InputMode::Editing);
+    relayout(&mut a);
+    let block = a.focused_pane().term().session.blocks[0].id;
+    assert_eq!(a.focused_pane().term().session.blocks[0].out.plain_text(), "after");
+    let quads = image_quads(&a);
+    assert_eq!(quads.len(), 1, "one image drawn");
+    assert_eq!(quads[0].source.size(), (2, 2));
+    // Its hit opens the viewer on a double-click; Esc closes it.
+    let r = find(&a, |h| matches!(h, Hit::Image(_, b, _) if *b == block));
+    let (x, y) = center(r);
+    click(&mut a, x, y);
+    click(&mut a, x, y);
+    relayout(&mut a);
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::Image(_))), "double-click opens the viewer");
+    assert_eq!(image_quads(&a).len(), 2, "the block's image and the viewer's");
+    key(&mut a, Key::Escape, Mods::default());
+    assert!(a.overlay.is_none());
+    // ⌘Y on the selected block opens it too.
+    key(&mut a, Key::Up, cmd());
+    key(&mut a, Key::Char("y".into()), cmd());
+    assert!(matches!(a.overlay, Some(tb_app::Overlay::Image(_))), "⌘Y opens the viewer");
+    key(&mut a, Key::Escape, Mods::default());
+    // ⌘K drops the block and the image with it.
+    let before = tb_term::images::ImagePool::global().lock().unwrap().image_count();
+    a.dispatch(Action::ClearBlocks);
+    relayout(&mut a);
+    assert!(image_quads(&a).is_empty());
+    let after = tb_term::images::ImagePool::global().lock().unwrap().image_count();
+    assert_eq!(after + 1, before, "the image left the pool");
+}

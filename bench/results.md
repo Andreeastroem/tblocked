@@ -124,3 +124,11 @@ Notes (Phase 3):
 | python plugin widget, visible | 131 MB (plugin 5 MB) | 0.7% + 0.0% plugin | | |
 | python plugin widget, hidden | 131 MB (plugin 5 MB) | 0.5% + 0.0% plugin | | |
 | plugin manager pane visible (6–26 s) | 131 MB | 0.6% | 3.5/s | |
+
+### 2026-12-06 · e29c696+dirty · Apple M4 · macOS 27.0.1
+
+| scenario | footprint | CPU | idle wakeups | threads |
+|---|---|---|---|---|
+| 0 images 1920×1080 (0 in pool: 0.0 MB decoded, 0.0 MB textures) | 125 MB (graphics 80 MB) | | | |
+| 1 images 1920×1080 (1 in pool: 6.8 MB decoded, 6.8 MB textures) | 139 MB (graphics 87 MB) | | | |
+| 10 images 1920×1080 (10 in pool: 27.1 MB decoded, 7.4 MB textures) | 170 MB (graphics 88 MB) | | | |
