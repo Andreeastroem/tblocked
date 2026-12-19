@@ -766,6 +766,8 @@ impl App {
                         Some(self.block_action(id, sel, BlockAction::CopyBlock))
                     }
                     _ if mods.cmd => None,
+                    // A key with no meaning here (a lone modifier, say) keeps the selection.
+                    Key::Other => Some(false),
                     // Anything else returns to the input (and is typed there).
                     _ => {
                         p.ui.selected = None;

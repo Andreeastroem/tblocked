@@ -390,7 +390,11 @@ fn cmd_c_on_a_selected_block_copies_its_command_and_output() {
     wait(&mut a, "two blocks", |a| finished_blocks(a) == 2 && a.focused_pane().mode == InputMode::Editing);
 
     // ⌘↑ selects the newest block; ⌘C copies `$ command`, a newline, then the output.
+    // Releasing and pressing ⌘ again in between (a lone modifier, `Key::Other` with no
+    // mods yet) must not end the selection.
     key(&mut a, Key::Up, cmd());
+    key(&mut a, Key::Other, Mods::default());
+    assert!(a.focused_pane().ui.selected.is_some());
     key(&mut a, Key::Char("c".into()), cmd());
     assert_eq!(clipboard::captured().as_deref(), Some("$ echo hello; echo world\nhello\nworld"));
     assert!(a.toasts.iter().any(|t| t.text == "command and output copied"), "{:?}", a.toasts);

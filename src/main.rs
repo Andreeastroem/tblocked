@@ -320,6 +320,25 @@ impl Main {
     }
 }
 
+fn is_modifier(key: &WKey) -> bool {
+    matches!(
+        key,
+        WKey::Named(
+            NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Hyper
+                | NamedKey::Symbol
+        )
+    )
+}
+
 fn map_key(ev: &KeyEvent, mods: &Mods) -> Key {
     // With ⌘ or ⌃ held, match bindings on the unmodified key (⌘⇧[ is "[", ⌃⇧1 is "1").
     let logical = if mods.cmd || mods.ctrl { ev.key_without_modifiers() } else { ev.logical_key.clone() };
@@ -545,6 +564,12 @@ impl ApplicationHandler<Wake> for Main {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
+                    return;
+                }
+                // A modifier on its own is not a key press for the app. winit on macOS sends
+                // it before ModifiersChanged, so it would arrive as an unmodified key and, for
+                // one, end block selection before ⌘C (issue #24).
+                if is_modifier(&event.logical_key) {
                     return;
                 }
                 let mods = self.mods();
