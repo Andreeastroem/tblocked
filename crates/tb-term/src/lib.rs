@@ -4,6 +4,7 @@
 //! machine and frozen blocks on top: one live emulator per pane plus frozen blocks.
 
 pub mod blocks;
+pub mod images;
 pub mod osc;
 mod palette;
 pub mod search;
@@ -18,7 +19,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, CursorShape, NamedColor};
 
-pub use blocks::{Block, BlockKind, Col, FrozenLines, Limits, Style, attr};
+pub use blocks::{Block, BlockKind, Col, FrozenLines, ImageRef, Limits, Style, attr};
 pub use palette::{Palette, Rgb};
 pub use session::{Phase, Session};
 
@@ -161,6 +162,95 @@ impl Emulator {
         self.parser.advance(&mut self.term, bytes);
     }
 
+    /// Queue bytes to write back to the PTY (our own replies, e.g. kitty graphics).
+    pub fn reply(&self, bytes: &[u8]) {
+        self.listener.pending.lock().unwrap().replies.extend_from_slice(bytes);
+    }
+
+    /// Cursor column on the live screen.
+    pub fn cursor_col(&self) -> u16 {
+        self.term.grid().cursor.point.column.0 as u16
+    }
+
+    /// Put placement `id` into the grid at the cursor: one marker cell per covered row
+    /// (ARCHITECTURE §18.2), scrolling as needed. Then the cursor moves past the image
+    /// (to the column after it, on its last row) unless `move_cursor` is false.
+    pub fn put_markers(&mut self, id: u32, cols: u16, rows: u16, move_cursor: bool) {
+        let (r, g, b) = images::id_to_rgb(id);
+        let fg = Color::Spec(ansi::Rgb { r, g, b });
+        let col0 = self.term.grid().cursor.point.column;
+        let last_col = self.term.columns().saturating_sub(1);
+        for i in 0..rows {
+            {
+                let grid = self.term.grid_mut();
+                let line = grid.cursor.point.line;
+                let cell = &mut grid[line][col0];
+                // Keep the cell's background: a page drawn by a full-screen program
+                // shows through around a transparent or narrow image.
+                let bg = cell.bg;
+                *cell = Cell::default();
+                cell.bg = bg;
+                cell.c = if i == 0 { images::ANCHOR } else { images::FILL };
+                cell.fg = fg;
+            }
+            if i + 1 < rows {
+                self.feed(b"\n");
+                self.term.grid_mut().cursor.point.column = col0;
+            }
+        }
+        let grid = self.term.grid_mut();
+        if move_cursor {
+            grid.cursor.point.column = Column((col0.0 + cols as usize).min(last_col));
+        } else {
+            let up = rows.saturating_sub(1) as i32;
+            grid.cursor.point.line = Line((grid.cursor.point.line.0 - up).max(0));
+            grid.cursor.point.column = col0;
+        }
+    }
+
+    /// Blank the marker cells of placement `id` on the screen (it was deleted).
+    pub fn erase_markers(&mut self, id: u32) {
+        let (r, g, b) = images::id_to_rgb(id);
+        let grid = self.term.grid_mut();
+        let cols = grid.columns();
+        for l in 0..grid.screen_lines() {
+            let row = &mut grid[Line(l as i32)];
+            for c in 0..cols {
+                let cell = &mut row[Column(c)];
+                if images::is_marker(cell.c) && cell.fg == Color::Spec(ansi::Rgb { r, g, b }) {
+                    let bg = cell.bg;
+                    *cell = Cell::default();
+                    cell.bg = bg;
+                }
+            }
+        }
+    }
+
+    /// Placements whose anchor is on the screen.
+    pub fn anchors_on_screen(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.visit_anchors(|_, _, id| out.push(id));
+        out
+    }
+
+    /// Visit the anchor cells on the visible screen: (row, col, placement).
+    pub fn visit_anchors(&self, mut f: impl FnMut(u16, u16, u32)) {
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let cols = grid.columns();
+        for r in 0..grid.screen_lines() {
+            let row = &grid[Line(r as i32 - offset)];
+            for c in 0..cols {
+                let cell = &row[Column(c)];
+                if cell.c == images::ANCHOR
+                    && let Color::Spec(rgb) = cell.fg
+                {
+                    f(r as u16, c as u16, images::rgb_to_id(rgb.r, rgb.g, rgb.b));
+                }
+            }
+        }
+    }
+
     /// Bytes the emulator wants written back to the PTY (query replies).
     pub fn take_replies(&self) -> Vec<u8> {
         std::mem::take(&mut self.listener.pending.lock().unwrap().replies)
@@ -235,7 +325,7 @@ impl Emulator {
                 bg = Some(fg);
                 fg = old_bg;
             }
-            let ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
+            let ch = if cell.flags.contains(Flags::HIDDEN) || images::is_marker(cell.c) { ' ' } else { cell.c };
             if ch == ' ' && bg.is_none() && !cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
                 continue;
             }
@@ -358,7 +448,7 @@ impl Emulator {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            s.push(if cell.c == '\0' { ' ' } else { cell.c });
+            s.push(if cell.c == '\0' || images::is_marker(cell.c) { ' ' } else { cell.c });
         }
         s.truncate(s.trim_end().len());
         s
@@ -421,6 +511,16 @@ fn freeze_row(row: &Row<Cell>, cols: usize, out: &mut FrozenLines, buf: &mut Str
             last = Some(key);
         }
         let ch = if cell.c == '\0' { ' ' } else { cell.c };
+        if ch == images::ANCHOR
+            && let Color::Spec(rgb) = cell.fg
+        {
+            let (line, at) = out.write_pos();
+            out.add_image(ImageRef {
+                line: line as u32,
+                col: at + width,
+                placement: images::rgb_to_id(rgb.r, rgb.g, rgb.b),
+            });
+        }
         match cell.zerowidth() {
             Some(extra) => {
                 out.push_run(buf, width, style);

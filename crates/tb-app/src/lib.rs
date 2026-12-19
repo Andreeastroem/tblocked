@@ -9,6 +9,7 @@ pub mod blocks;
 pub mod chips;
 pub mod field;
 pub mod geom;
+pub mod imageview;
 pub mod input;
 pub mod invoke;
 pub mod keyhelp;
@@ -46,6 +47,7 @@ pub use blocks::{AllItem, AllSearch};
 pub use geom::{
     AllPart, BlockAction, BlockPart, Geometry, Hit, LinePart, ListGeom, MagnifyGeom, PaneButton, PaneGeom, SearchPart,
 };
+pub use imageview::ImageView;
 pub use input::{InputEvent, Key, Mods, MouseButton, MouseKind};
 pub use panedrag::{DragView, PaneDrop};
 pub use terminal::{Counters, InputMode, TerminalPane};
@@ -63,6 +65,13 @@ pub fn short_path(p: &Path) -> String {
 
 /// Wakes the UI thread. The binary wraps winit's `EventLoopProxy` with coalescing.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// The image pool follows `[images]` (FEATURES §20.2).
+fn apply_images(c: &Config) {
+    let mut pool = tb_term::images::ImagePool::global().lock().unwrap();
+    pool.enabled = c.images.enabled;
+    pool.set_cap(c.image_pool_bytes());
+}
 
 /// Cursor blink half-period, and how long after the last input it keeps blinking (§5).
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(530);
@@ -124,6 +133,8 @@ pub enum Overlay {
     Layouts(layouts::LayoutsUi),
     /// The `＋ ▾` menu.
     TabMenu,
+    /// An image shown full size (FEATURES §20.6).
+    Image(ImageView),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -164,6 +175,8 @@ pub struct AppOptions {
 pub struct App {
     io: Io,
     wake: Waker,
+    /// The image pool's generation last drawn.
+    image_gen: u64,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub panes: HashMap<PaneId, TerminalPane>,
@@ -330,7 +343,13 @@ impl App {
             .map_err(|e| log::warn!("plugin hot reload unavailable: {e}"))
             .ok()
         };
+        apply_images(&config);
+        {
+            let w = wake.clone();
+            tb_term::images::ImagePool::global().lock().unwrap().set_wake(move || w());
+        }
         let mut app = App {
+            image_gen: 0,
             io,
             wake,
             tabs: Vec::new(),
@@ -669,6 +688,7 @@ impl App {
                 | Action::SelectPrevBlock
                 | Action::SelectNextBlock
                 | Action::ToggleInput
+                | Action::ViewImage
                 | Action::BlockPlugin(_)
         );
         // ⌘F, ⌘G and ⇧⌘G also work in widget, plugin and manager panes (§14.3).
@@ -852,6 +872,7 @@ impl App {
                 let id = self.focused_id();
                 return self.fold_current(id);
             }
+            Action::ViewImage => return self.view_image(),
             Action::AutoFold => {
                 let id = self.focused_id();
                 return self.toggle_auto_fold(id);
@@ -1226,6 +1247,9 @@ impl App {
             return true;
         }
         // 1. The overlay.
+        if let Some(r) = self.image_view_key(&key, &mods) {
+            return r;
+        }
         if let Some(r) = self.color_key(&key, text.as_deref(), &mods) {
             return r;
         }
@@ -1296,6 +1320,8 @@ impl App {
             | Hit::Block(p, ..)
             | Hit::HiddenRun(p)
             | Hit::Link(p, ..)
+            | Hit::Image(p, ..)
+            | Hit::ImageReload(p, _)
             | Hit::Search(p, _)
             | Hit::LineFilter(p, ..)
             | Hit::Gutter(p) => Some(p),
@@ -1544,6 +1570,12 @@ impl App {
             self.history_rx = None;
         }
         redraw |= self.apply_done();
+        // Decoded images arrived or were freed (the decode thread wakes us).
+        let image_gen = tb_term::images::ImagePool::global().lock().unwrap().generation;
+        if image_gen != self.image_gen {
+            self.image_gen = image_gen;
+            redraw = true;
+        }
         let visible: Vec<PaneId> = self.tab().tree.leaves();
         let mut exited = Vec::new();
         let mut layout = false;
@@ -1616,6 +1648,9 @@ impl App {
                     self.toast(format!("config.toml: {w}"), false);
                 }
                 self.set_theme(c.theme.clone(), false);
+                if c.images != self.config.images {
+                    apply_images(&c);
+                }
                 if c.limits != self.config.limits {
                     let l = limits_of(&c);
                     for p in self.panes.values() {

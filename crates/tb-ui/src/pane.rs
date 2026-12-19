@@ -163,6 +163,7 @@ pub(crate) fn draw_pane(pane: &TerminalPane, a: &PaneArea, c: &PaneCtx, t: &Tone
             p.layer.quads.push(Quad::rounded(r, t.warn.with_alpha(0.35), 2.0 * sc));
         }
         draw_grid(&mut p, &s.emu, origin, a.grid.rows as usize, cursor, t);
+        crate::images::draw_grid_images(&mut p.layer, s, origin, a.grid.rows as usize, a.body.w, a.cell);
         out.screen_origin = Some(origin);
         out.layers.push(p.layer);
     } else if let Some(plan) = &ar.plan {

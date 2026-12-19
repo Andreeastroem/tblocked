@@ -3,7 +3,7 @@
 # markdown table, and appends it to bench/results.md with the git hash.
 #
 #   scripts/measure.sh            all scenarios (~3 min)
-#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify | widgets | plugin | manager
+#   scripts/measure.sh idle       just one scenario: idle | throughput | scrollback | panes | magnify | widgets | plugin | manager | images
 #
 # Notes:
 # - A tblocked window opens during each scenario. Leave it alone while it runs: typing
@@ -163,6 +163,46 @@ manager() {
   ROWS+=("| plugin manager pane visible (6–26 s) | $fp | $cpu% | $wk/s | |")
 }
 
+# Inline images (FEATURES §20): footprint and graphics with 0, 1 and 10 kitty images of
+# 1920×1080 (8 MB decoded each; 1960 px window ⇒ stored at the pane width), and what the
+# 32 MB pool kept. Images are PNGs written by python's standard library.
+images() {
+  cat >"$TMP/img.py" <<'T'
+import base64, struct, sys, zlib
+w, h, n = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+def png(seed):
+    row = bytes([0]) + bytes(((x * 7 + seed * 40) % 256 for x in range(w * 3)))
+    raw = zlib.compress(row * h, 6)
+    def chunk(k, d):
+        c = struct.pack(">I", len(d)) + k + d
+        return c + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+out = sys.stdout.buffer
+for i in range(n):
+    b = base64.b64encode(png(i))
+    parts = [b[k:k + 4096] for k in range(0, len(b), 4096)]
+    for j, c in enumerate(parts):
+        m = 1 if j < len(parts) - 1 else 0
+        keys = f"a=T,f=100,q=2,m={m}" if j == 0 else f"m={m}"
+        out.write(b"\x1b_G" + keys.encode() + b";" + c + b"\x1b\\")
+    out.write(b"\n")
+out.flush()
+T
+  local n
+  for n in 0 1 10; do
+    "$BIN" --run "python3 $TMP/img.py 1920 1080 $n" --exit-after 12 --stats >"$TMP/img$n.json" 2>/dev/null &
+    local pid=$!
+    sleep 9
+    local fp gr; fp=$(footprint_mb "$pid"); gr=$(graphics_mb "$pid")
+    wait "$pid" || true
+    local kept pool tex
+    kept=$(sed -n 's/.*"images":\([0-9]*\).*/\1/p' "$TMP/img$n.json")
+    pool=$(sed -n 's/.*"image_pool_bytes":\([0-9]*\).*/\1/p' "$TMP/img$n.json" | awk '{printf "%.1f MB", $1/1048576}')
+    tex=$(sed -n 's/.*"image_texture_bytes":\([0-9]*\).*/\1/p' "$TMP/img$n.json" | awk '{printf "%.1f MB", $1/1048576}')
+    ROWS+=("| $n images 1920×1080 ($kept in pool: $pool decoded, $tex textures) | $fp (graphics $gr) | | | |")
+  done
+}
+
 case "${1:-all}" in
   widgets) widgets ;;
   plugin) plugin ;;
@@ -172,7 +212,8 @@ case "${1:-all}" in
   scrollback) scrollback ;;
   panes) panes ;;
   magnify) magnify ;;
-  all) idle; throughput; scrollback; panes; magnify; widgets; plugin; manager ;;
+  images) images ;;
+  all) idle; throughput; scrollback; panes; magnify; widgets; plugin; manager; images ;;
   *) echo "unknown scenario: $1" >&2; exit 2 ;;
 esac
 

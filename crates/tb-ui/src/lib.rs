@@ -8,6 +8,7 @@
 mod all;
 mod drawer;
 mod find;
+mod images;
 mod input;
 mod keys;
 mod layouts;
@@ -433,6 +434,10 @@ pub fn layout(app: &App, w: &Window, now: Instant) -> Geometry {
         let l = keys::layout(app, g.workspace, w);
         keys::hits(&l, window, &mut g.hits);
     }
+    if let Some(Overlay::Image(v)) = &app.overlay {
+        let l = images::viewer_layout(v, g.workspace, w.small, w.scale);
+        images::viewer_hits(&l, window, &mut g.hits);
+    }
     if let Some(l) = palette::layout(app, g.workspace, w) {
         palette::hits(&l, window, &mut g.hits);
     }
@@ -774,6 +779,15 @@ pub fn build(app: &App, g: &Geometry) -> Frame {
         }
         let l = keys::layout(app, g.workspace, &win);
         scene.layers.extend(keys::draw(&l, &t, &win));
+    }
+
+    // ---- image viewer ----
+    if let Some(Overlay::Image(v)) = &app.overlay {
+        if scene.blur.is_none() {
+            scene.blur = Some(Blur { at: scene.layers.len(), radius: t.k.blur.max(8.0) * s });
+        }
+        let l = images::viewer_layout(v, g.workspace, small, s);
+        scene.layers.push(images::draw_viewer(&l, g.window, g.workspace, small, &t));
     }
 
     // ---- search all panes ----

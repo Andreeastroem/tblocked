@@ -384,8 +384,21 @@ impl App {
         };
         match action {
             BlockAction::CopyOutput => {
-                tb_platform::clipboard::set_text(&output.unwrap_or_default());
-                self.toast("output copied".into(), false);
+                // The image when the output has one (FEATURES §20.7), else the text.
+                match self.block_image_png(id, block) {
+                    Some(Ok(png)) if tb_platform::clipboard::set_png(&png) => {
+                        self.toast("image copied".into(), false);
+                    }
+                    Some(Ok(_)) => self.toast("could not copy the image".into(), true),
+                    Some(Err(why)) => {
+                        tb_platform::clipboard::set_text(&output.unwrap_or_default());
+                        self.toast(format!("text copied: {why}"), false);
+                    }
+                    None => {
+                        tb_platform::clipboard::set_text(&output.unwrap_or_default());
+                        self.toast("output copied".into(), false);
+                    }
+                }
             }
             BlockAction::CopyCommand => {
                 tb_platform::clipboard::set_text(&command);
@@ -793,6 +806,19 @@ impl App {
     /// Clicks on block-list, search-bar and overlay regions. `None`: not one of them.
     pub(crate) fn block_hit(&mut self, hit: &Hit, double: bool) -> Option<bool> {
         let r = match hit.clone() {
+            Hit::Image(p, b, img) => {
+                self.focus_pane_for_click(p);
+                if double {
+                    return Some(self.open_image_view(p, b, Some(img)));
+                }
+                self.panes.get_mut(&p)?.ui.focus = Focus::Editor;
+                true
+            }
+            Hit::ImageReload(p, img) => {
+                self.focus_pane_for_click(p);
+                self.reload_image(img)
+            }
+            Hit::ImageView(on_image) => self.image_view_click(on_image),
             Hit::Block(p, b, part) => {
                 self.focus_pane_for_click(p);
                 match part {

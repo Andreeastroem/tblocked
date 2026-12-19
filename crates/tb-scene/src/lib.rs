@@ -137,12 +137,48 @@ pub struct CellGlyph {
     pub color: Rgba,
 }
 
-/// Content clipped to a rectangle, drawn in order: panels, quads, then glyphs.
+/// Decoded pixels the renderer can upload: RGBA8, straight alpha, `w * h * 4` bytes.
+/// Implemented outside this crate (by a wrapper over the image pool's pixels), so the
+/// scene holds them without copying.
+pub trait ImageSource: Send + Sync {
+    fn size(&self) -> (u32, u32);
+    fn rgba(&self) -> &[u8];
+}
+
+/// An image drawn into `rect` (FEATURES §20), scaled with linear filtering.
+#[derive(Clone)]
+pub struct ImageQuad {
+    pub rect: Rect,
+    /// Identifies the pixels for the renderer's texture cache: the same key must always
+    /// mean the same pixels while they are drawn.
+    pub key: u64,
+    pub source: std::sync::Arc<dyn ImageSource>,
+    pub alpha: f32,
+}
+
+impl std::fmt::Debug for ImageQuad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageQuad")
+            .field("rect", &self.rect)
+            .field("key", &self.key)
+            .field("size", &self.source.size())
+            .finish()
+    }
+}
+
+impl PartialEq for ImageQuad {
+    fn eq(&self, o: &Self) -> bool {
+        self.rect == o.rect && self.key == o.key && self.alpha == o.alpha
+    }
+}
+
+/// Content clipped to a rectangle, drawn in order: panels, quads, images, then glyphs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layer {
     pub clip: Option<Rect>,
     pub panels: Vec<Panel>,
     pub quads: Vec<Quad>,
+    pub images: Vec<ImageQuad>,
     pub glyphs: Vec<CellGlyph>,
 }
 

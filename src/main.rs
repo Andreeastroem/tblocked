@@ -232,8 +232,13 @@ impl Main {
             }
             None => (0, 0, 0, 0, 0, 0),
         };
+        let (images, image_bytes, thumb_bytes) = {
+            let p = tb_term::images::ImagePool::global().lock().unwrap();
+            (p.image_count(), p.used(), p.thumb_bytes())
+        };
+        let texture_bytes = self.running.as_ref().map_or(0, |r| r.renderer.image_texture_bytes());
         println!(
-            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"timer_wakeups\":{},\"window_events\":{},\"pty_bytes\":{},\"panes\":{},\"blocks\":{},\"frozen_bytes\":{}}}",
+            "{{\"uptime_s\":{:.2},\"frames\":{},\"redraw_requests\":{},\"ui_wakes_from_io\":{},\"io_wakes\":{},\"event_loop_wakeups\":{},\"timer_wakeups\":{},\"window_events\":{},\"pty_bytes\":{},\"panes\":{},\"blocks\":{},\"frozen_bytes\":{},\"images\":{},\"image_pool_bytes\":{},\"image_thumb_bytes\":{},\"image_texture_bytes\":{}}}",
             self.started.elapsed().as_secs_f64(),
             frames,
             self.redraw_requests,
@@ -245,7 +250,11 @@ impl Main {
             bytes,
             panes,
             blocks,
-            frozen
+            frozen,
+            images,
+            image_bytes,
+            thumb_bytes,
+            texture_bytes
         );
     }
 

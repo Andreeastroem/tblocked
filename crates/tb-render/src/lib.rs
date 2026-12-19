@@ -71,6 +71,24 @@ struct QuadInstance {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct ImageInstance {
+    rect: [f32; 4],
+    /// alpha, unused ×3
+    params: [f32; 4],
+}
+
+/// One uploaded image. Kept only while drawn: textures not used in a frame are dropped
+/// after it (FEATURES §20.2: GPU memory = the images on screen).
+struct ImageTexture {
+    _tex: wgpu::Texture,
+    group: wgpu::BindGroup,
+    bytes: usize,
+    /// Holds the pixels alive, so the key can't be reused for other pixels meanwhile.
+    _source: std::sync::Arc<dyn tb_scene::ImageSource>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct GlyphInstance {
     rect: [f32; 4],
     uv: [f32; 4],
@@ -166,6 +184,9 @@ pub struct Renderer {
     opaque: bool,
     quad_pipe: wgpu::RenderPipeline,
     glyph_pipe: wgpu::RenderPipeline,
+    image_pipe: wgpu::RenderPipeline,
+    images: GrowBuffer,
+    image_cache: std::collections::HashMap<u64, ImageTexture>,
     panels: GrowBuffer,
     quads: GrowBuffer,
     glyphs: GrowBuffer,
@@ -470,8 +491,19 @@ impl Renderer {
             std::mem::size_of::<GlyphInstance>() as u64,
             true,
         );
+        let image_pipe = make(
+            "images",
+            "vs_image",
+            "fs_image",
+            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+            std::mem::size_of::<ImageInstance>() as u64,
+            true,
+        );
 
         Ok(Renderer {
+            image_pipe,
+            images: GrowBuffer::new(&device, "images", 1024),
+            image_cache: std::collections::HashMap::new(),
             panels: GrowBuffer::new(&device, "panels", 4 * 1024),
             quads: GrowBuffer::new(&device, "quads", 64 * 1024),
             glyphs: GrowBuffer::new(&device, "glyphs", 256 * 1024),
@@ -501,6 +533,53 @@ impl Renderer {
             font_pt,
             frames: 0,
         })
+    }
+
+    /// Bytes of image textures held (the images drawn in the last frame).
+    pub fn image_texture_bytes(&self) -> usize {
+        self.image_cache.values().map(|t| t.bytes).sum()
+    }
+
+    /// Upload `img` unless its texture is cached. False if it can't be drawn.
+    fn image_texture(&mut self, img: &tb_scene::ImageQuad) -> bool {
+        if self.image_cache.contains_key(&img.key) {
+            return true;
+        }
+        let (w, h) = img.source.size();
+        let max = self.device.limits().max_texture_dimension_2d;
+        let data = img.source.rgba();
+        if w == 0 || h == 0 || w > max || h > max || data.len() < (w * h * 4) as usize {
+            return false;
+        }
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data[..(w * h * 4) as usize],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            size,
+        );
+        let group =
+            blur_group(&self.device, &self.blur_layout, &tex.create_view(&Default::default()), &self.blur_sampler);
+        self.image_cache.insert(
+            img.key,
+            ImageTexture { _tex: tex, group, bytes: (w * h * 4) as usize, _source: img.source.clone() },
+        );
+        true
     }
 
     pub fn cell_metrics(&self) -> CellMetrics {
@@ -674,8 +753,20 @@ impl Renderer {
         let mut panels = Vec::new();
         let mut quads = Vec::new();
         let mut glyphs = Vec::new();
+        let mut images = Vec::new();
+        let mut image_keys = Vec::new();
         let mut ranges = Vec::with_capacity(scene.layers.len());
         for layer in &scene.layers {
+            let i0 = images.len() as u32;
+            for im in &layer.images {
+                if self.image_texture(im) {
+                    images.push(ImageInstance {
+                        rect: [im.rect.x, im.rect.y, im.rect.w, im.rect.h],
+                        params: [im.alpha, 0.0, 0.0, 0.0],
+                    });
+                    image_keys.push(im.key);
+                }
+            }
             let p0 = panels.len() as u32;
             let q0 = quads.len() as u32;
             let g0 = glyphs.len() as u32;
@@ -710,8 +801,13 @@ impl Renderer {
                 backdrop: p0..pb,
                 panels: pb..panels.len() as u32,
                 quads: q0..quads.len() as u32,
+                images: i0..images.len() as u32,
                 glyphs: g0..glyphs.len() as u32,
             });
+        }
+        // Textures not drawn this frame go (pay only for what's visible).
+        if self.image_cache.len() > image_keys.len() {
+            self.image_cache.retain(|k, _| image_keys.contains(k));
         }
         if self.fonts.atlas.dirty {
             let size = self.fonts.atlas.size;
@@ -731,6 +827,7 @@ impl Renderer {
         self.panels.upload(&self.device, &self.queue, bytemuck::cast_slice(&panels));
         self.quads.upload(&self.device, &self.queue, bytemuck::cast_slice(&quads));
         self.glyphs.upload(&self.device, &self.queue, bytemuck::cast_slice(&glyphs));
+        self.images.upload(&self.device, &self.queue, bytemuck::cast_slice(&images));
 
         let mut enc = self.device.create_command_encoder(&Default::default());
 
@@ -752,7 +849,7 @@ impl Renderer {
                 for r in &ranges[..at] {
                     let Some((x, y, w, h)) = scissor(r.clip, size, small) else { continue };
                     pass.set_scissor_rect(x, y, w, h);
-                    self.draw_layer(&mut pass, r);
+                    self.draw_layer(&mut pass, r, &image_keys, &self.no_blur);
                 }
             }
             let mut src = 0;
@@ -782,13 +879,15 @@ impl Renderer {
             for r in &ranges {
                 let Some((x, y, w, h)) = scissor(r.clip, (width, height), 1.0) else { continue };
                 pass.set_scissor_rect(x, y, w, h);
-                self.draw_layer(&mut pass, r);
+                self.draw_layer(&mut pass, r, &image_keys, group1);
             }
         }
         enc
     }
 
-    fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, r: &LayerRanges) {
+    /// `group1` is the frame's group(1) (the backdrop); image draws rebind it per image
+    /// and put it back.
+    fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, r: &LayerRanges, keys: &[u64], group1: &wgpu::BindGroup) {
         if !r.backdrop.is_empty() {
             pass.set_vertex_buffer(0, self.panels.buf.slice(..));
             pass.set_pipeline(&self.erase_pipe);
@@ -806,6 +905,16 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.quads.buf.slice(..));
             pass.draw(0..4, r.quads.clone());
         }
+        if !r.images.is_empty() {
+            pass.set_pipeline(&self.image_pipe);
+            pass.set_vertex_buffer(0, self.images.buf.slice(..));
+            for i in r.images.clone() {
+                let Some(t) = self.image_cache.get(&keys[i as usize]) else { continue };
+                pass.set_bind_group(1, &t.group, &[]);
+                pass.draw(0..4, i..i + 1);
+            }
+            pass.set_bind_group(1, group1, &[]);
+        }
         if !r.glyphs.is_empty() {
             pass.set_pipeline(&self.glyph_pipe);
             pass.set_vertex_buffer(0, self.glyphs.buf.slice(..));
@@ -820,6 +929,7 @@ struct LayerRanges {
     backdrop: Range<u32>,
     panels: Range<u32>,
     quads: Range<u32>,
+    images: Range<u32>,
     glyphs: Range<u32>,
 }
 

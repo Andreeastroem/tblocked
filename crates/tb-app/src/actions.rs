@@ -63,6 +63,8 @@ pub enum Action {
     FilterLines,
     SelectPrevBlock,
     SelectNextBlock,
+    /// View the current block's image full size (FEATURES §20.6).
+    ViewImage,
     /// While a command runs: keys to the program, or to the next command (issue #15).
     ToggleInput,
     Quit,
@@ -115,6 +117,7 @@ impl Action {
             Action::FilterLines => "filter_lines".into(),
             Action::SelectPrevBlock => "select_prev_block".into(),
             Action::SelectNextBlock => "select_next_block".into(),
+            Action::ViewImage => "view_image".into(),
             Action::ToggleInput => "toggle_input".into(),
             Action::Quit => "quit".into(),
         }
@@ -180,6 +183,7 @@ impl Action {
             "filter_lines" => Action::FilterLines,
             "select_prev_block" => Action::SelectPrevBlock,
             "select_next_block" => Action::SelectNextBlock,
+            "view_image" => Action::ViewImage,
             "toggle_input" => Action::ToggleInput,
             "quit" => Action::Quit,
             _ => return None,
@@ -307,6 +311,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("cmd+alt+f", "filter_lines"),
     ("cmd+up", "select_prev_block"),
     ("cmd+down", "select_next_block"),
+    ("cmd+y", "view_image"),
     ("cmd+j", "toggle_input"),
     ("cmd+=", "font_bigger"),
     ("cmd+shift+=", "font_bigger"),

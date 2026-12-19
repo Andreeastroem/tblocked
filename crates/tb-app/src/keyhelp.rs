@@ -39,6 +39,7 @@ const ROWS: &[(Src, &str)] = &[
         Src::Actions(&["select_prev_block", "select_next_block", "clear_blocks"]),
         "Select previous / next block · clear blocks",
     ),
+    (Src::Actions(&["view_image"]), "View the block's image full size (← → step, Esc closes)"),
     (Src::Actions(&["toggle_input"]), "While a command runs: keys to it ⇄ type the next command"),
     (Src::Fixed("Esc"), "Close the topmost layer; goes to the program while one runs"),
     (Src::Fixed("⌥⌫  ⌘⌫  ⌥←→  ⌘←→  ⇧↩"), "Editor: word / line delete and motion · newline"),

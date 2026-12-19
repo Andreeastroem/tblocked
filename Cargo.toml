@@ -37,6 +37,10 @@ unicode-segmentation = "1.12"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "display"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "perf", "unicode", "nfa", "dfa", "hybrid"] }
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+miniz_oxide = { version = "0.9", features = ["std"] }
+base64 = "0.22"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [package]

@@ -698,3 +698,113 @@ What was measured without a window:
 - A python widget plugin (`tb plugin check`, 4 s soak): peak 15 MB RSS, 1.2 renders/s.
 - Costs added in this phase that run only on events: chips (a short process at a prompt in a new directory, at most every 10 s per directory, active tab only), decoration counts (once per finished block, ≤ 50,000 lines), palette invocations and block actions (a process per use, stopped after ≤ 10 s). Nothing added runs on a timer while idle, apart from the manager pane's 1 s refresh while it is visible and the existing visible-widget sampling.
 
+
+---
+
+## 18. Inline images (FEATURES §20) ✅ approved 2026-12-06
+
+Nothing in the stack draws pixels today. `alacritty_terminal` parses no image protocol, `tb-scene` has no image primitive and `tb-render` has no texture pipeline. The pieces below add that, in the same shape as the OSC marks (§5.2).
+
+### 18.1 Parsing (IO thread, `tb-term`)
+- **The splitter learns two more sequences:** `ESC _ G … ESC \` (kitty APC) and `ESC ] 1337 ; File= … BEL` (iTerm2). Both are cut out before `Term`, like OSC 7/133.
+- **Large payloads get a streaming state**, because an inline iTerm2 image is one sequence of several MB. Once inside an image sequence, the splitter appends only the new bytes and scans them for the terminator, so nothing is rescanned. Every `read()` today rescans the held-back tail, which would be O(n²) here.
+- **Size limit:** encoded payloads are capped at 2 × the pool cap. Anything bigger is dropped, with an error reply for kitty.
+- **Kitty, version 1:**
+  - **Actions:** `a=t` (transmit), `T` (transmit and display), `p` (place), `q` (query), `d` (delete: `a/A`, `i/I`, `p/P`, `c/C`; other targets are ignored).
+  - **Formats:** `f=24/32/100` (raw RGB, raw RGBA, PNG), plus `o=z` (zlib compression).
+  - **Transfer:** `t=d` (chunked `m=1`), `t=f` (file), `t=t` (temp file, deleted after reading, only inside a temp directory) and `t=s` (POSIX shared memory).
+  - **Placement keys:** `c/r` (cells), `C=1` (don't move the cursor), `q=1/2` (quiet). We also read `i/I/p` ids and the `x/y/w/h` source rectangle.
+  - **Replies** (`ESC _ G i=…;OK ESC \` or an error code) go back through the existing `take_replies` path, so `kitten icat` and others detect support by querying.
+  - **Not in version 1:** animation (`a=f/a/c`, answered with an error), Unicode placeholders (`U=1`, used by tmux and neovim), and the `z`/`X`/`Y` offsets (ignored).
+- **iTerm2 version 1:** `File=` with `inline=1`, `name`, and `width/height` as `N`, `Npx`, `N%` or `auto`. `MultipartFile` and `FilePart` are also accepted. `inline=0` (a file download) is ignored.
+- **Decoding:**
+  - The IO thread reads only the **header** (width and height), which takes microseconds, so the placement can happen in stream order.
+  - The full decode runs on one small **decode thread**, which starts on the first image and exits after 30 s idle. That way a large PNG never stalls the other panes' output. Until the pixels are ready, the image area stays blank.
+  - Formats: PNG and JPEG (and kitty's raw formats). GIF is left for later (first frame only, when we add it).
+  - **New dependencies:** `png` (which brings in `fdeflate`/`miniz_oxide`, also used for `o=z`) and `zune-jpeg`. Both are pure Rust and small. I'd avoid the `image` crate: it's heavier and we'd use about 5% of it.
+
+### 18.2 Placing images in the grid: marker cells
+- **The idea:** an image occupies the cells it covers, as in kitty. When an image is placed at the cursor, `tb-term` feeds `Term` one **marker cell per covered row** at the image's column:
+  - `U+10FFFD` on the first row and `U+10FFFC` on the others (Private Use Area, plane 16);
+  - with a 24-bit foreground colour that encodes the placement id;
+  - with `\n` between rows, so the screen scrolls naturally;
+  - then the cursor moves past the image, unless `C=1` was given.
+- **Why this works:** everything that already exists keeps working with no special cases:
+  - the rows scroll, wrap, get frozen (`drain_history` keeps them because the rows aren't blank), get cut by the scrollback cap and get cleared by ⌘K;
+  - auto-fold counts them as the rows the image covers, as §20.4 asks;
+  - full-screen apps (w3m, yazi) get the same treatment on the alternate screen, and their images vanish when the cells are overwritten or the screen is left (§20.8).
+- **What else uses the markers:**
+  - `freeze_row` records `ImageRef { line, col, placement }` for anchor cells in `FrozenLines.images`, a small vector, empty for nearly all blocks.
+  - Drawing skips the marker glyphs and draws the image at the anchor.
+  - Copying text and search strip the markers (§20.9).
+- **Size in cells:** `cols = ceil(px_w / cell_w)` and `rows = ceil(px_h / cell_h)`, measured in physical pixels, with one image pixel per screen pixel as in kitty. If the image is wider than the grid it is scaled to fit when placed. A later resize scales it down to the new width and leaves blank rows below (§20.5); the program isn't asked to resend.
+
+### 18.3 The image pool (`tb-term`, shared by all panes)
+- **Structure:** `Arc<Mutex<ImagePool>>`, written by the IO and decode threads and read by the UI. Each image has an id, a name, its pixel size, its source (`File(path)`, `Inline` or `Shm`), `pixels: Option<Arc<[u8]>>` (RGBA), `last_used`, an optional `thumb` and a `generation` counter. The pool also holds the placements: id → (image, cols, rows).
+- **Cap:** decoded pixels count against `[images] pool_mb` (default **32**, hot-reloaded). When an insert or a lower cap goes over it, the least recently used pixels are freed. The UI sets `last_used` when it draws an image.
+  - A freed image keeps its metadata and **thumbnail**. The thumbnail (96 px tall, about 37 KB) is made just before the pixels are dropped, or when a folded block first shows it. That way we don't pay for thumbnails of images that are never folded or freed.
+- **Lifetime:**
+  - When a block is dropped (by the scrollback cap, ⌘K or `clear`), its `FrozenLines.images` release their placements.
+  - An image with no placements left is deleted outright, metadata included. A kitty `a=t` image that never gets a placement lives only until it's evicted.
+  - Leaving the alternate screen releases its placements.
+  - So the pool's metadata stays bounded by the scrollback.
+- **Reload:** an image from `File(path)` can be decoded again on request (reload, ⌘C, the viewer). Inline and shared-memory images can't.
+
+### 18.4 Drawing (`tb-scene`, `tb-render`, `tb-ui`)
+- **`tb-scene`** gets `Layer.images: Vec<ImageQuad { rect, image: ImageRef(Arc pixels, id, generation), alpha }>`, drawn after quads and before glyphs, inside the layer's clip. It's still pure, with no GPU types.
+- **`tb-render`** gets one new pipeline: a textured quad, linear filtering, one bind group per texture.
+  - **Texture cache** keyed by (id, generation). **Textures not drawn in a frame are destroyed after that frame**, so GPU memory equals what is on screen (§20.2).
+  - Scrolling an image back in costs one re-upload, about 1–3 ms for 8 MB.
+  - Cheaper later if needed: upload a copy shrunk to its displayed size (a 1920×1080 image shown 800 px wide becomes 1.4 MB instead of 8.3 MB), at the cost of a CPU resize when the size changes.
+- **`tb-ui` (block list and full-screen grid):**
+  - Marker glyphs are skipped, and an `ImageQuad` is emitted for each anchor in view.
+  - A freed image draws as a one-line stub: `▨ freed image · fjord.jpg · 1920×1080 · 7.9 MB · reload` (reload only for file sources). Its remaining marker rows collapse: each block keeps a short `collapsed: Vec<(line, rows)>` correction that the row index applies at lookup time, and an eviction bumps a pool generation so the visible blocks lay out again.
+  - The fold row of a folded block shows the images' thumbnails.
+
+### 18.5 App (`tb-app`, `tb-platform`)
+- **Viewer layer** (a pane layer in §7.1, like the search bar):
+  - opened by double-click on an image, or **⌘Y** (`view_image`) on the selected block;
+  - ← → step through the block's images; Esc closes;
+  - draws the full image fit to the window over a dimmed backdrop, using the same texture path, with no extra RAM.
+  - Double-click is new to `tb-app`: a click count with a 400 ms window on the existing mouse-down path.
+- **⌘C on a selected block with an image** copies the first image as PNG:
+  - macOS: NSPasteboard `public.png` through `objc2-app-kit`, which is already a dependency (`pbcopy` can't carry images).
+  - Linux: `wl-copy -t image/png`, or `xclip -t image/png`.
+  - PNG encoding uses the `png` crate (fast compression). `src/png.rs` can then be retired.
+  - A freed image from a file is decoded again first; an inline one falls back to copying the text, with a toast.
+- **Config:** `[images] pool_mb = 32` and `enabled = true` (off = sequences are dropped, kitty queries get an error, so programs fall back to text).
+
+### 18.6 Costs
+- **No images:** one more byte compared per `ESC` in the splitter, and the empty `images` vectors. No threads, no textures. Effectively zero.
+- **With images:** RAM up to the pool cap (32 MB) plus thumbnails and metadata (about 40 KB per freed image, bounded by the scrollback). GPU: only the images on screen. CPU: one header parse inline, one decode per image on the decode thread, and one upload whenever an image scrolls into view.
+- **Binary size:** about +300 KB for `png` and `zune-jpeg` (to be measured).
+
+### 18.7 Slices
+1. **`tb-term`:** splitter states, kitty and iTerm2 parsing, replies, pool, markers, `FrozenLines.images`, lifetime. Unit tests feed recorded `kitten icat` and `imgcat` byte streams; the zsh end-to-end test gets one `icat`-style case.
+2. **`tb-scene` and `tb-render`:** `ImageQuad`, the texture pipeline and cache. `--snapshot` of `--run "kitten icat …"` as a visual check.
+3. **`tb-ui`:** images in blocks and full-screen apps, scale to fit, stub and collapse, fold thumbnails.
+4. **`tb-app`:** the viewer and ⌘Y, double-click, ⌘C as PNG, reload, `[images]` config, palette entries.
+5. **Measurements:** RSS and graphics memory with 0, 1 and 10 images, plus the pool cap behaviour, added to §15 and `scripts/measure.sh images`.
+
+### 18.8 Build notes (branch `inline-images`, 2026-12-06)
+All five slices are built as §18.1–18.7 describe, with these differences and details:
+- **The viewer is an app overlay** (`Overlay::Image`, like the palette), not a pane layer: it covers the workspace, so one overlay at a time fits better than a per-pane layer.
+  - Keys: ← → step through the block's images. Esc or Space closes. `1`/`0` or a click on the image toggles fit / 1:1. A click outside closes it.
+  - Fit allows up to 2× on Retina, so a small image isn't tiny.
+- **Images wider than the pane are stored at the pane's width in pixels** (downscaled once, when decoded). This saves RAM and GPU memory for big photos: a 4K image would otherwise take 33 MB, more than the whole pool. The cost: the viewer's 1:1 shows the stored size, and widening the pane later doesn't sharpen the image.
+- **⌘Y falls back:** on the selected block, else the pinned block, else the last block with an image. The palette has "View image in current block".
+- **Copy uses the block's "copy" action and ⌘C on a selected block** (both are `CopyOutput`). It copies the first image as PNG, through `osascript` on macOS or `wl-copy`/`xclip` on Linux. A freed image from a file is decoded again for the copy; a freed inline image falls back to copying the text, with a toast that says why.
+- **`--stats`** gains `images`, `image_pool_bytes`, `image_thumb_bytes` and `image_texture_bytes`.
+- **Deleting a kitty placement erases its marker cells** from the screen, so frozen output never refers to a deleted placement. Kitty deletes (`a=d`) only touch placements not yet frozen into a block: a later program can't remove images from earlier blocks.
+- **Placement ids are 24-bit and are reused after 16 M placements.** In theory a very old frozen marker could then point at a newer image; we accept that.
+- **Not built:** the source rectangle (`x/y/w/h`), animation, Unicode placeholders, GIF. Kitty answers `ENOTSUP` for the unsupported actions.
+
+### 18.9 Measurements (2026-12-06, `scripts/measure.sh images`, Apple M4, release)
+| | footprint | graphics | pool |
+|---|---|---|---|
+| 0 images | 125 MB | 80 MB | — |
+| 1 image 1920×1080 (stored at the 1960 px pane width) | 139 MB | 87 MB | 6.8 MB decoded, 6.8 MB texture |
+| 10 images 1920×1080 | 170 MB | 88 MB | 4 kept (27.1 MB), 6 freed to stubs with thumbnails; 7.4 MB textures (only what's on screen) |
+
+- **The pool cap and "GPU = what's visible" hold.** With 10 images there are about 10 MB of footprint the pool and textures don't account for. Most likely these are transfer and decode buffers (the base64 text plus the encoded PNG, briefly) that the allocator keeps rather than handing back. Worth a look if images become frequent.
+- **No images:** the only cost is the splitter's check for `ESC _`. No thread, no texture, no allocation.

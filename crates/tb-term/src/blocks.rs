@@ -51,6 +51,15 @@ pub fn char_width(c: char) -> u32 {
     if (' '..='~').contains(&c) { 1 } else { c.width().unwrap_or(0) as u32 }
 }
 
+/// An image anchor in frozen output (ARCHITECTURE §18.2): placement `placement` starts at
+/// cell `col` of logical line `line`; its further rows are the following lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageRef {
+    pub line: u32,
+    pub col: u32,
+    pub placement: u32,
+}
+
 /// Lines between row-index checkpoints.
 const CHECKPOINT: usize = 1024;
 
@@ -82,6 +91,11 @@ pub struct FrozenLines {
     dropped_at: usize,
     /// Cached for the last width asked; rebuilt on a width change or a cut.
     index: Mutex<RowIndex>,
+    /// Image anchors, in line order. Empty for nearly every block.
+    images: Vec<ImageRef>,
+    /// Line ranges `(first, count)` that take no rows: the further rows of freed images
+    /// (FEATURES §20.3). Set by the UI from the pool's state; sorted, non-overlapping.
+    collapsed: Mutex<Vec<(u32, u32)>>,
 }
 
 impl Clone for FrozenLines {
@@ -95,6 +109,8 @@ impl Clone for FrozenLines {
             dropped: self.dropped,
             dropped_at: self.dropped_at,
             index: Mutex::new(self.index.lock().unwrap().clone()),
+            images: self.images.clone(),
+            collapsed: Mutex::new(self.collapsed.lock().unwrap().clone()),
         }
     }
 }
@@ -108,13 +124,12 @@ impl FrozenLines {
             *ix = RowIndex { cols, ..Default::default() };
         }
         let closed = self.len() - self.open as usize;
-        let c = cols.max(1) as u32;
         while ix.counted < closed {
             if ix.counted.is_multiple_of(CHECKPOINT) {
                 let rows = ix.rows;
                 ix.checkpoints.push(rows);
             }
-            ix.rows += self.line_width[ix.counted].div_ceil(c).max(1);
+            ix.rows += self.line_rows(ix.counted, cols);
             ix.counted += 1;
         }
         ix
@@ -242,9 +257,48 @@ impl FrozenLines {
         self.line_width[i]
     }
 
-    /// Rows line `i` takes when wrapped at `cols`.
+    /// Rows line `i` takes when wrapped at `cols` (0 for a collapsed line).
     pub fn line_rows(&self, i: usize, cols: u16) -> u32 {
+        if !self.images.is_empty() && self.is_collapsed(i) {
+            return 0;
+        }
         self.line_width[i].div_ceil(cols.max(1) as u32).max(1)
+    }
+
+    fn is_collapsed(&self, i: usize) -> bool {
+        let c = self.collapsed.lock().unwrap();
+        let k = c.partition_point(|&(first, _)| first as usize <= i);
+        k > 0 && {
+            let (first, n) = c[k - 1];
+            i < (first + n) as usize
+        }
+    }
+
+    /// Where the next pushed cell goes: (line index, cell offset in that line).
+    pub fn write_pos(&self) -> (usize, u32) {
+        if self.open { (self.len() - 1, *self.line_width.last().unwrap()) } else { (self.len(), 0) }
+    }
+
+    pub fn add_image(&mut self, r: ImageRef) {
+        self.images.push(r);
+    }
+
+    /// Image anchors in this output.
+    pub fn images(&self) -> &[ImageRef] {
+        &self.images
+    }
+
+    /// Set which lines take no rows (sorted `(first, count)` ranges). Returns whether
+    /// anything changed; the row index is rebuilt if so.
+    pub fn set_collapsed(&self, ranges: Vec<(u32, u32)>) -> bool {
+        let mut c = self.collapsed.lock().unwrap();
+        if *c == ranges {
+            return false;
+        }
+        *c = ranges;
+        drop(c);
+        *self.index.lock().unwrap() = RowIndex::default();
+        true
     }
 
     /// Rows before line `line` (without the dropped-lines marker).
@@ -288,14 +342,29 @@ impl FrozenLines {
         }
     }
 
-    /// The whole output as plain text, lines joined with '\n'.
+    /// The whole output as plain text, lines joined with '\n'. Image markers are left
+    /// out (and the lines that held only a marker).
     pub fn plain_text(&self) -> String {
         let mut s = String::with_capacity(self.text.len() + self.len());
+        let mut first = true;
         for i in 0..self.len() {
-            if i > 0 {
-                s.push('\n');
+            let line = self.line_text(i);
+            if self.images.is_empty() {
+                if !first {
+                    s.push('\n');
+                }
+                s.push_str(line);
+            } else {
+                let clean: String = line.chars().filter(|&c| !crate::images::is_marker(c)).collect();
+                if clean.len() != line.len() && clean.trim().is_empty() {
+                    continue;
+                }
+                if !first {
+                    s.push('\n');
+                }
+                s.push_str(clean.trim_end());
             }
-            s.push_str(self.line_text(i));
+            first = false;
         }
         s
     }
@@ -352,6 +421,17 @@ impl FrozenLines {
         self.runs = runs;
         *self.index.get_mut().unwrap() = RowIndex::default();
         let gone = end - first;
+        if !self.images.is_empty() {
+            // Anchors in the cut go (the caller releases their placements); later ones move up.
+            let (f, e) = (first as u32, end as u32);
+            self.images.retain(|r| r.line < f || r.line >= e);
+            for r in &mut self.images {
+                if r.line >= e {
+                    r.line -= e - f;
+                }
+            }
+            self.collapsed.get_mut().unwrap().clear();
+        }
         self.dropped += gone as u64;
         self.dropped_at = first;
         gone
@@ -362,6 +442,7 @@ impl FrozenLines {
         self.line_start.shrink_to_fit();
         self.line_width.shrink_to_fit();
         self.runs.shrink_to_fit();
+        self.images.shrink_to_fit();
     }
 }
 
